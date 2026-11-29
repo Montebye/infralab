@@ -58,3 +58,62 @@
       rate_limit_per_hour: [10, 100000]
       console_tail_bytes: [1024, 1048576]
       backup_keep: [1, 365]
+
+# Pure input checks (R165): a policy or variable mistake is refused before admission closes.
+# A string would pass the membership checks below by substring, so the lists are proved first.
+- name: Require the protected port and network inputs as lists
+  ansible.builtin.assert:
+    that:
+      - lab_selfservice_required_protected_ports is sequence
+      - lab_selfservice_required_protected_ports is not string
+      - lab_selfservice_required_protected_ports is not mapping
+      - lab_selfservice_required_protected_networks is sequence
+      - lab_selfservice_required_protected_networks is not string
+      - lab_selfservice_required_protected_networks is not mapping
+      - lab_selfservice_policy.protected_ports | default([]) is sequence
+      - lab_selfservice_policy.protected_ports | default([]) is not string
+      - lab_selfservice_policy.protected_ports | default([]) is not mapping
+      - lab_selfservice_policy.protected_networks | default([]) is sequence
+      - lab_selfservice_policy.protected_networks | default([]) is not string
+      - lab_selfservice_policy.protected_networks | default([]) is not mapping
+    fail_msg: >-
+      lab_selfservice_required_protected_ports, lab_selfservice_required_protected_networks,
+      lab_selfservice_policy.protected_ports and lab_selfservice_policy.protected_networks must
+      each be a list
+
+- name: Require administrator-approved image digests
+  ansible.builtin.assert:
+    that:
+      - lab_selfservice_policy.images is defined
+      - lab_selfservice_policy.images is sequence
+      - lab_selfservice_policy.images is not string
+      - lab_selfservice_policy.images is not mapping
+      - >-
+        lab_selfservice_policy.images | select('mapping') | map(attribute='sha256', default='')
+        | select('string') | select('match', '^[0-9a-f]{64}\Z') | list | length
+        == lab_selfservice_policy.images | length
+    fail_msg: >-
+      Provide the reviewed sha256 (64 lowercase hexadecimal characters) in every
+      lab_selfservice_policy.images entry; prepare approved standalone images and dedicated
+      storage before installation
+
+# The site's administrative ports and networks are role inputs, not loader constants. Networks
+# are compared as exact strings: an entry is accepted only when the policy lists that same
+# canonical network, never because a broader protected network contains it.
+- name: Require the site's protected ports in the policy
+  ansible.builtin.assert:
+    that:
+      - item is integer
+      - item in lab_selfservice_policy.protected_ports | default([])
+    fail_msg: 'lab_selfservice_policy.protected_ports must contain required protected port {{ item }} (an integer)'
+  loop: '{{ lab_selfservice_required_protected_ports }}'
+
+- name: Require the site's protected networks in the policy
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item in lab_selfservice_policy.protected_networks | default([])
+    fail_msg: >-
+      lab_selfservice_policy.protected_networks must list required protected network {{ item }}
+      as exactly this canonical string; a broader protected network does not count
+  loop: '{{ lab_selfservice_required_protected_networks }}'

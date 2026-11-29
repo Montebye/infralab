@@ -52,13 +52,14 @@
       - lab_selfservice_access_audit_confirmed
       - lab_selfservice_disk_budget_confirmed
       - lab_selfservice_enabled
-      - lab_selfservice_image_sha256
       - lab_selfservice_install
       - lab_selfservice_manage_enforcement
       - lab_selfservice_manage_network_guard
       - lab_selfservice_management_protection_confirmed
       - lab_selfservice_policy
       - lab_selfservice_release_sha256
+      - lab_selfservice_required_protected_networks
+      - lab_selfservice_required_protected_ports
       - lab_selfservice_settings
 
 - name: Inspect successful deployment receipt

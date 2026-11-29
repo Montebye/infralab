@@ -10,4 +10,5 @@ lab_selfservice_management_protection_confirmed: false
 lab_selfservice_access_audit_confirmed: false
 lab_selfservice_manage_enforcement: false
 lab_selfservice_manage_network_guard: false
-lab_selfservice_image_sha256: {}
+lab_selfservice_required_protected_ports: []
+lab_selfservice_required_protected_networks: []

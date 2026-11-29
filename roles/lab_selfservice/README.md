@@ -11,17 +11,28 @@ archive.
 
 - `lab_selfservice_release_archive`: absolute controller path of the reviewed archive. Only the
   content counts: the path is excluded from the deployment digest. The archive must be a release
-  of 0.3 or later; an installed 0.2.0 is upgraded (step 3).
+  of 0.4 or later: this role requires policy schema 2, which earlier releases refuse. An installed
+  0.2.0 is upgraded (step 3).
 - `lab_selfservice_release_sha256`: SHA256 of that archive. It identifies the release; a version
   number does not.
 - `lab_selfservice_policy`: the complete administrative policy, installed as
-  `/etc/infralab-selfservice/policy.json` (0600).
+  `/etc/infralab-selfservice/policy.json` (0600). From release 0.4 it is policy schema 2
+  (`schema_version: 2`): every `images` entry carries `sha256`, the reviewed SHA256 of the image
+  (64 lowercase hexadecimal characters), and `shared_destinations` lists the networks every
+  participant may reach (`[]` for none). Release 0.4 refuses schema 1 and earlier releases
+  refuse schema 2, so the policy and the release change together.
 - `lab_selfservice_settings`: optional service settings, default `{}`, every value an integer
   (table below). The role refuses any other key, value or type before it changes anything,
   admission included (step 1), adds `schema_version: 1` (do not set it yourself) and installs
   `/etc/infralab-selfservice/settings.json` (0600), which `lab-selfservice-admin` reads for every
   command. The three `participant_*` values also set the participant slice limits.
-- `lab_selfservice_image_sha256`: policy image ID to reviewed SHA256, for every policy image.
+- `lab_selfservice_required_protected_ports`: ports the policy's `protected_ports` must
+  contain, default `[]`; integers. The service no longer requires particular ports itself.
+- `lab_selfservice_required_protected_networks`: networks the policy's `protected_networks` must
+  list, default `[]`. The check is exact membership of the string: write each entry in
+  canonical form (`192.168.0.0/24`) exactly as the policy lists it. A broader protected network
+  that contains an entry does not satisfy it, so a policy that protects `192.168.0.0/16` must
+  also list `192.168.0.0/24` when that is required.
 - Flags (`defaults/main.yml`): `lab_selfservice_install` defaults to `true`; activation and
   management default to `false`: `lab_selfservice_enabled`, `lab_selfservice_manage_enforcement`,
   `lab_selfservice_manage_network_guard`, `lab_selfservice_disk_budget_confirmed`,
@@ -70,7 +81,11 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    checks the inputs before it changes anything, admission included: absolute archive path,
    SHA256, policy users with plain lowercase usernames, integer UIDs (they become command
    arguments) and a real boolean `enabled`, settings (keys and ranges above, no
-   `schema_version`).
+   `schema_version`), a valid `sha256` in every policy image, lists for the two
+   `lab_selfservice_required_protected_*` inputs and the policy's `protected_ports` and
+   `protected_networks`, every `lab_selfservice_required_protected_ports` entry in the policy's
+   `protected_ports` and every `lab_selfservice_required_protected_networks` entry, as the exact
+   string, in its `protected_networks`.
 2. Computes the deployment digest over the resolved values of the inputs above except the
    archive path. When nothing changed and self-service stays enabled, it runs
    `lab-selfservice-admin verify-install` and, when that passes, `audit --deployment`. When the
@@ -89,8 +104,9 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    which waits without a bound. A manifest that cannot be read or names no `X.Y.Z` version stops
    the play. That path is the one payload file name the role knows; the read goes once no host
    runs a release before 0.3.
-4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, image
-   digests, an executable `/usr/bin/genisoimage` and real Linux bridges for every policy network.
+4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, each policy
+   image file matching its `sha256`, an executable `/usr/bin/genisoimage` and real Linux bridges
+   for every policy network.
 5. Install:
    - creates `/var/lib/infralab-selfservice` (0700), `/etc/infralab-selfservice` (0755), the pool
      directory (0711) and `/var/lib/infralab-selfservice/releases` (0700); a symbolic link or a
@@ -155,7 +171,10 @@ kit is not touched; remove it administratively when nothing needs it.
 
 There is no downgrade to a release of format 1 through this role: the verifier refuses format 1
 archives. Roll back with a snapshot, or with the previous format 2 archive and its SHA256 (the
-previously installed one stays in `releases/`).
+previously installed one stays in `releases/`) when that release is 0.4 or later. This role
+cannot install a release before 0.4: it requires policy schema 2, which those releases refuse.
+Rolling back to 0.3 needs a snapshot, or the collection before policy schema 2 (commit b118a3b)
+with the schema 1 policy and `lab_selfservice_image_sha256`.
 
 ## Administrative warnings
 

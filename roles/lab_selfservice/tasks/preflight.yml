@@ -24,14 +24,6 @@
     argv: [/usr/bin/mountpoint, -q, /var/lib/libvirt/images/selfservice]
   changed_when: false
 
-- name: Require administrator-approved image digests
-  ansible.builtin.assert:
-    that:
-      - lab_selfservice_image_sha256 is mapping
-      - lab_selfservice_policy.images is defined
-      - lab_selfservice_image_sha256.keys() | sort == lab_selfservice_policy.images | map(attribute='id') | sort
-    fail_msg: Provide lab_selfservice_image_sha256 for every policy image; prepare approved standalone images and dedicated storage before installation
-
 - name: Read approved image checksums without changing images
   ansible.builtin.stat:
     path: '{{ item.path }}'
@@ -45,7 +37,7 @@
   ansible.builtin.assert:
     that:
       - item.stat.isreg | default(false)
-      - item.stat.checksum | default('') == lab_selfservice_image_sha256[item.item.id]
+      - item.stat.checksum | default('') == item.item.sha256
     fail_msg: 'Approved image {{ item.item.id }} is absent or differs from its reviewed SHA256; prepare it administratively'
   loop: '{{ _lab_images.results }}'
   loop_control:
