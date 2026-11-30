@@ -146,7 +146,12 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    KVM udev rule and restricts `/dev/kvm`.
 9. Runs `lab-selfservice-admin check --wait 300`, then `verify-install` (the installed trees must
    equal the manifest exactly), then, for activation, `audit --deployment`.
-10. Installs or verifies the dedicated `infralab-selfservice` libvirt network filter.
+10. With `lab_selfservice_manage_network_guard`, runs `lab-selfservice-admin network apply`: it
+    defines or updates the base filter `infralab-selfservice` and one owner filter
+    `infralab-selfservice-u<uid>` per policy user, keeping their UUIDs, removes the owner filter
+    of a UID that left the policy once no domain refers to it, and removes the
+    `/etc/infralab-selfservice/network-filter.xml` of earlier releases. It then always runs
+    `network check`, which fails when an installed filter is missing or differs from the policy.
 11. Writes the receipt, then the admission marker and the open Polkit rule, last.
 
 ## What the role does not do
@@ -156,7 +161,7 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
 - It does not create accounts, bridges or storage or format anything. It migrates the registry
   only through `lab-selfservice-admin migrate` (step 7).
 - It does not change sudoers, the firewalld configuration or any libvirt object other than the
-  dedicated network filter.
+  self-service network filters (the base filter and the owner filters).
 
 ## Upgrade from installer contract 1
 
