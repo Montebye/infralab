@@ -29,6 +29,41 @@
   loop_control:
     label: '{{ item.username }}'
 
+- name: Refuse protected accounts, unknown key owners and UIDs outside 1000-59999
+  ansible.builtin.assert:
+    that:
+      - >-
+        lab_selfservice_policy.users | map(attribute='username') | list
+        | intersect(lab_selfservice_protected_accounts) | length == 0
+      - >-
+        lab_selfservice_account_keys | dict2items | map(attribute='key') | list
+        | difference(lab_selfservice_policy.users | map(attribute='username') | list) | length == 0
+      - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('ge', 1000) | list | length == 0
+      - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('le', 59999) | list | length == 0
+    fail_msg: >-
+      lab_selfservice_manage_accounts refuses a policy username in
+      lab_selfservice_protected_accounts {{ lab_selfservice_protected_accounts }}, a key for a user missing from the policy
+      ({{ lab_selfservice_account_keys.keys() | list }}) and a UID outside 1000-59999.
+  when: lab_selfservice_manage_accounts
+
+- name: Require each account key to be one plain public key line
+  ansible.builtin.assert:
+    that:
+      - item.1 is string
+      - item.1 is match(_lab_key_pattern)
+    fail_msg: >-
+      A key of account {{ item.0.key }} is not exactly one line of a public key without an options
+      prefix and without a newline
+    quiet: true
+  loop: '{{ lab_selfservice_account_keys | dict2items | subelements("value") }}'
+  loop_control:
+    label: '{{ item.0.key }}'
+  vars:
+    _lab_key_pattern: "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|\
+      ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)\
+      \ [A-Za-z0-9+/]+={0,3}( [^\\r\\n]*)?\\Z"
+  when: lab_selfservice_manage_accounts
+
 # lab-selfservice-admin refuses an invalid settings.json for every command, the next run's drain
 # included, so the role refuses it before writing anything (specification section 7).
 - name: Require known settings with integer values in their ranges

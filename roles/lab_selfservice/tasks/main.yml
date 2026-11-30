@@ -17,6 +17,7 @@
     - lab_selfservice_access_audit_confirmed
     - lab_selfservice_manage_enforcement
     - lab_selfservice_manage_network_guard
+    - lab_selfservice_manage_accounts
 
 - name: Require the supported platform and explicit activation evidence
   ansible.builtin.assert:
@@ -41,7 +42,8 @@
 # The release is identified by its SHA256; where the controller keeps the archive is not intent.
 # The vars lookup resolves templated values: the digest follows what is deployed, not how the
 # inventory spells it. Intent is the documented inputs (defaults/main.yml) and nothing else,
-# whatever the prefix of another variable.
+# whatever the prefix of another variable; a change of account keys therefore closes admission for
+# the run like any other change of intent.
 - name: Calculate deployment intent including enforcement variables
   ansible.builtin.set_fact:
     _lab_deployment_digest: >-
@@ -50,13 +52,16 @@
   vars:
     _lab_intent_names:
       - lab_selfservice_access_audit_confirmed
+      - lab_selfservice_account_keys
       - lab_selfservice_disk_budget_confirmed
       - lab_selfservice_enabled
       - lab_selfservice_install
+      - lab_selfservice_manage_accounts
       - lab_selfservice_manage_enforcement
       - lab_selfservice_manage_network_guard
       - lab_selfservice_management_protection_confirmed
       - lab_selfservice_policy
+      - lab_selfservice_protected_accounts
       - lab_selfservice_release_sha256
       - lab_selfservice_required_protected_networks
       - lab_selfservice_required_protected_ports
@@ -193,6 +198,11 @@
     group: root
     mode: '0600'
   when: lab_selfservice_install
+
+# Accounts exist before policy.yml looks them up and sets the group membership.
+- name: Create or complete the participant accounts
+  ansible.builtin.include_tasks: accounts.yml
+  when: lab_selfservice_install and lab_selfservice_manage_accounts
 
 - name: Install validated administrative policy
   ansible.builtin.include_tasks: policy.yml

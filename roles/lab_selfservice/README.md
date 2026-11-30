@@ -35,10 +35,24 @@ archive.
   also list `192.168.0.0/24` when that is required.
 - Flags (`defaults/main.yml`): `lab_selfservice_install` defaults to `true`; activation and
   management default to `false`: `lab_selfservice_enabled`, `lab_selfservice_manage_enforcement`,
-  `lab_selfservice_manage_network_guard`, `lab_selfservice_disk_budget_confirmed`,
+  `lab_selfservice_manage_network_guard`, `lab_selfservice_manage_accounts`,
+  `lab_selfservice_disk_budget_confirmed`,
   `lab_selfservice_management_protection_confirmed`, `lab_selfservice_access_audit_confirmed`.
   Each must be a real boolean: the first task refuses a string, number or null before anything
   else, so pass `-e '{"lab_selfservice_enabled": false}'` or a vars file, not `-e name=false`.
+- `lab_selfservice_manage_accounts` (default `false`): when `true`, the role creates or completes
+  the policy users before it installs the policy (`tasks/accounts.yml`). It refuses, before any
+  change, a policy username listed in `lab_selfservice_protected_accounts` (default `[]`; the test
+  profile lists `akuznetsov`, `cloudlab`, `root`), a key owner that is not a policy username, a
+  UID outside 1000–59999 and a key that is not one plain public key line (no options, no newline). An existing account must already have the policy UID; the role never changes a
+  UID and never removes an account. Each user gets shell `/bin/bash`, a home directory and, with
+  `append: false`, exactly the group `lab-selfservice` when `enabled` and no supplementary group
+  otherwise, so disabling a user in the policy removes it from the group on the next run.
+- `lab_selfservice_account_keys` (default `{}`): map of policy username to a list of SSH public
+  key lines. The role creates `~/.ssh` (0700) and adds each line to `~/.ssh/authorized_keys`
+  (0600) with `lineinfile`, both as the account itself (`become_user`), never as root, because the
+  account controls its home; other keys in the file stay. Removing a key from the map does not
+  remove it from the host. In check mode the home directories do not exist yet, so keys are skipped.
 
 | Key | Default | Range | Used from |
 | --- | --- | --- | --- |
@@ -107,6 +121,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
 4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, each policy
    image file matching its `sha256`, an executable `/usr/bin/genisoimage` and real Linux bridges
    for every policy network.
+4a. With `lab_selfservice_manage_accounts`, creates the group `lab-selfservice` and the policy
+   accounts and installs their keys (see Inputs), before steps 5 and 6.
 5. Install:
    - creates `/var/lib/infralab-selfservice` (0700), `/etc/infralab-selfservice` (0755), the pool
      directory (0711) and `/var/lib/infralab-selfservice/releases` (0700); a symbolic link or a

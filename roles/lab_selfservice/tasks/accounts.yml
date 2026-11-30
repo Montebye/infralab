@@ -1,0 +1,91 @@
+---
+# Participant accounts: created or completed, never removed. An existing account keeps its UID
+# (the policy binds ownership to it) and its other SSH keys; with append false its supplementary
+# groups are set exactly (lab-selfservice for an enabled user, none otherwise). The inputs are
+# validated in inputs.yml before any change; the key tasks run as the account, never as root,
+# because the participant controls its home.
+- name: Create the dedicated authorization group before assigning members
+  ansible.builtin.group:
+    name: lab-selfservice
+    system: true
+    state: present
+
+- name: Look up existing policy accounts
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ item.username }}'
+    fail_key: false
+  loop: '{{ lab_selfservice_policy.users }}'
+  loop_control:
+    label: '{{ item.username }}'
+  register: _lab_account_lookup
+
+- name: Refuse to change the UID of an existing account
+  ansible.builtin.assert:
+    that: >-
+      item.ansible_facts.getent_passwd[item.item.username] is none or
+      (item.ansible_facts.getent_passwd[item.item.username][1] | int) == (item.item.uid | int)
+    fail_msg: >-
+      Account {{ item.item.username }} exists with a UID other than the policy UID
+      {{ item.item.uid }}; the role never changes an existing UID.
+  loop: '{{ _lab_account_lookup.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+
+- name: Create or complete the policy accounts
+  ansible.builtin.user:
+    name: '{{ item.username }}'
+    uid: '{{ item.uid }}'
+    shell: /bin/bash
+    create_home: true
+    groups: "{{ ['lab-selfservice'] if item.enabled else [] }}"
+    append: false
+  loop: '{{ lab_selfservice_policy.users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+# Check mode creates no account, so the home directory is not resolvable yet; skip the keys then.
+- name: Read the home directory of each account that has keys
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ item.key }}'
+  loop: '{{ lab_selfservice_account_keys | dict2items }}'
+  loop_control:
+    label: '{{ item.key }}'
+  register: _lab_account_homes
+  when: not ansible_check_mode
+
+- name: Map each account with keys to its home directory
+  ansible.builtin.set_fact:
+    _lab_home_of: >-
+      {{ dict(lab_selfservice_account_keys.keys() | list | zip(_lab_account_homes.results |
+         map(attribute='ansible_facts.getent_passwd') | map('dict2items') | map('first') |
+         map(attribute='value') | map(attribute='4'))) }}
+  when: not ansible_check_mode
+
+- name: Create the SSH directory of each account that has keys
+  ansible.builtin.file:
+    path: '{{ _lab_home_of[item.key] }}/.ssh'
+    state: directory
+    mode: '0700'
+  become: true
+  become_user: '{{ item.key }}'
+  loop: '{{ lab_selfservice_account_keys | dict2items }}'
+  loop_control:
+    label: '{{ item.key }}'
+  when: not ansible_check_mode
+
+# lineinfile only adds: another key already in the file is never removed.
+- name: Add the public keys without removing existing ones
+  ansible.builtin.lineinfile:
+    path: '{{ _lab_home_of[item.0.key] }}/.ssh/authorized_keys'
+    line: '{{ item.1 | trim }}'
+    create: true
+    mode: '0600'
+    state: present
+  become: true
+  become_user: '{{ item.0.key }}'
+  loop: '{{ lab_selfservice_account_keys | dict2items | subelements("value") }}'
+  loop_control:
+    label: '{{ item.0.key }}'
+  when: not ansible_check_mode
