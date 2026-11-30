@@ -1,7 +1,7 @@
 ---
 # follow: false refuses a symbolic link or a file in place of a directory. The release directory
 # is a separate task: a loop continues after a failed item, which would follow a linked parent.
-- name: Create the state, configuration and disk pool directories
+- name: Create the state, configuration, disk pool and console log directories
   ansible.builtin.file:
     path: '{{ item.path }}'
     state: directory
@@ -13,6 +13,7 @@
     - {path: /var/lib/infralab-selfservice, mode: '0700'}
     - {path: /etc/infralab-selfservice, mode: '0755'}
     - {path: /var/lib/libvirt/images/selfservice, mode: '0711'}
+    - {path: /var/log/libvirt/qemu/selfservice, mode: '0700'}
 
 - name: Create the private release staging area
   ansible.builtin.file:
@@ -170,9 +171,14 @@
           ['installed']) | map('regex_replace', '^', '/var/lib/infralab-selfservice/releases/') | list }}
   when: not ansible_check_mode
 
-# Libvirt owns dynamic sVirt labels below the pool, including running guest disks.
-- name: Restore only the managed pool directory label
+# Libvirt owns dynamic sVirt labels below the pool, including running guest disks; the console
+# logs below their directory keep the labels virtlogd gave them.
+- name: Restore only the managed pool and console log directory labels
   ansible.builtin.command:
-    argv: [/usr/sbin/restorecon, -F, /var/lib/libvirt/images/selfservice]
+    argv:
+      - /usr/sbin/restorecon
+      - -F
+      - /var/lib/libvirt/images/selfservice
+      - /var/log/libvirt/qemu/selfservice
   changed_when: false
   when: not ansible_check_mode
