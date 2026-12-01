@@ -79,7 +79,7 @@
 
     - name: Define variable with zones information
       ansible.builtin.set_fact:
-        __firewalld_zones:  "{{ __firewalld_info['firewalld_info']['zones'] }}"
+        __firewalld_zones: "{{ __firewalld_info['firewalld_info']['zones'] }}"
 
     - name: Define list with active zone names
       ansible.builtin.set_fact:
@@ -87,20 +87,26 @@
 
     - name: Define variable with unmanaged_[rich_rules,services,protocols,ports,etc]
       ansible.builtin.set_fact:
-        __firewalld_unmanaged_objects: "{{ lookup('ansible.builtin.template','unmanaged_objects.yml.j2') | from_yaml | default({},true) }}"
+        __firewalld_unmanaged_objects: "{{ lookup('ansible.builtin.template', 'unmanaged_objects.yml.j2') | from_yaml | default({}, true) }}"
 
     - name: Define variable if __firewalld_unmanaged_objects has not Null items
       ansible.builtin.set_fact:
-        __firewalld_unmanaged_objects_empty: False
+        __firewalld_unmanaged_objects_empty: false
       when: item[1] != None
-      loop: "{{ __firewalld_unmanaged_objects| items }}"
+      loop: "{{ __firewalld_unmanaged_objects | items }}"
 
-    - name: Show firewalld unmanaged objects, they can be cleaned by pass variable firewalld_unmanaged_objects_clean=true
+    - name: Show firewalld unmanaged objects, firewalld_unmanaged_objects_clean=true cleans them
       ansible.builtin.debug:
-        msg: "WARNING !!! This task show unmanage rich_rules,ports,services,protocols etc. They could be cleaned by special boolean variable 'firewalld_unmanaged_objects_clean': {{ __firewalld_unmanaged_objects }}"
+        msg: >-
+          WARNING !!! This task shows unmanaged rich_rules, ports, services, protocols etc.
+          They could be cleaned by the boolean variable 'firewalld_unmanaged_objects_clean':
+          {{ __firewalld_unmanaged_objects }}
       when: __firewalld_unmanaged_objects_empty is defined
 
     - name: Handle when firewalld_unmanaged_objects_clean is true and __firewalld_unmanaged_objects_empty is defined and has value False
+      when:
+        - firewalld_unmanaged_objects_clean | bool
+        - __firewalld_unmanaged_objects_empty is defined
       block:
         - name: Clean unmanaged rich-rules
           ansible.posix.firewalld:
@@ -110,7 +116,7 @@
             offline: true
             rich_rule: "{{ item['rule'] }}"
             immediate: true
-          loop: "{{ __firewalld_unmanaged_objects['rich_rules'] | default([],true)}}"
+          loop: "{{ __firewalld_unmanaged_objects['rich_rules'] | default([], true) }}"
 
         - name: Clean unmanaged services
           ansible.posix.firewalld:
@@ -120,7 +126,7 @@
             offline: true
             service: "{{ item['service'] }}"
             immediate: true
-          loop:  "{{ __firewalld_unmanaged_objects['services'] | default([],true)}}"
+          loop: "{{ __firewalld_unmanaged_objects['services'] | default([], true) }}"
 
         - name: Clean unmanaged ports
           ansible.posix.firewalld:
@@ -130,7 +136,7 @@
             offline: true
             port: "{{ item['port'] }}"
             immediate: true
-          loop:  "{{ __firewalld_unmanaged_objects['ports'] | default([],true)}}"
+          loop: "{{ __firewalld_unmanaged_objects['ports'] | default([], true) }}"
 
         - name: Clean unmanaged protocols
           ansible.posix.firewalld:
@@ -140,10 +146,7 @@
             offline: true
             protocol: "{{ item['protocol'] }}"
             immediate: true
-          loop:  "{{ __firewalld_unmanaged_objects['protocols'] | default([],true)}}"
-      when:
-        - firewalld_unmanaged_objects_clean | bool
-        - __firewalld_unmanaged_objects_empty is defined
+          loop: "{{ __firewalld_unmanaged_objects['protocols'] | default([], true) }}"
 
   always:
     - name: End self-service maintenance after the cleanup

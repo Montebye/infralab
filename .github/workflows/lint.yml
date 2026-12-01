@@ -1,0 +1,41 @@
+name: lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  ansible-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # ansible-core 2.15 needs Python 3.9 to 3.11 on the controller; the runner has 3.12.
+    container:
+      image: docker.io/rockylinux/rockylinux:9@sha256:8101994123cf3d0a8fee517bee7f39e555c7d92bd2d9eb3303cc988a0eeed00f
+    steps:
+      - name: Install Git and Python 3.11
+        run: dnf -y --setopt=install_weak_deps=False install git python3.11
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ansible-lint from the hash-pinned requirements
+        run: |
+          python3.11 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/python" -m pip install --no-cache-dir --disable-pip-version-check \
+            --only-binary :all: --require-hashes -r requirements-lint.txt
+      - name: Install the lint collections
+        run: >-
+          "$RUNNER_TEMP/lint/bin/ansible-galaxy" collection install
+          -r requirements-lint-collections.yml -p "$RUNNER_TEMP/collections"
+      - name: Run ansible-lint
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
+        run: |
+          PATH="$RUNNER_TEMP/lint/bin:$PATH"
+          ansible-lint

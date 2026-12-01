@@ -128,8 +128,9 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    which waits without a bound. A manifest that cannot be read or names no `X.Y.Z` version stops
    the play. That path is the one payload file name the role knows; the read goes once no host
    runs a release before 0.3.
-   It also creates `/var/backups` (0755, absent on a bare host) and `/var/backups/infralab-selfservice`
-   (0700), the backup directory of the command and the timer.
+   It also creates the backup directory `/var/backups/infralab-selfservice` (root, 0700) used by the
+   backup command and the timer. `/var/backups` is created (root, 0755) only when it is absent; an
+   existing one keeps its owner and mode.
    On a changed deployment, once the drain passed and nothing has changed yet, it runs
    `lab-selfservice-admin backup` when the registry exists and the installed release is 0.5 or
    later (older administrator commands have no `backup`, so the first upgrade to 0.5 takes no
@@ -195,7 +196,9 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     of a UID that left the policy once no domain refers to it, and removes the
     `/etc/infralab-selfservice/network-filter.xml` of earlier releases. It then always runs
     `network check`, which fails when an installed filter is missing or differs from the policy.
-11. Enables or disables the two timers (`systemd_service`; skipped in `--check`).
+11. Enables or disables the two timers (`systemd_service`; skipped in `--check` and whenever
+    `lab_selfservice_install` is `false`, so a run that only disables self-service leaves the timers
+    as they are).
 12. Writes the receipt, then the admission marker and the open Polkit rule, last.
 
 ## What the role does not do

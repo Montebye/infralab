@@ -1,0 +1,12 @@
+---
+# Collections the role lint resolves (ansible-lint --offline never downloads them). The versions
+# are those of control/requirements.yml; install with
+#   ansible-galaxy collection install -r requirements-lint-collections.yml -p build/collections
+# This file has the same content in the infralab and infralab-selfservice repositories.
+collections:
+  - name: community.general
+    version: "13.4.0"
+  - name: ansible.posix
+    version: "2.2.2"
+  - name: community.libvirt
+    version: "2.3.0"

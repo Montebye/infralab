@@ -1,27 +1,29 @@
 namespace: sadyr0012
 name: infralab
-version: 0.1.0
+version: 0.2.0
 readme: README.md
 
 authors:
-- Sadyr sadyr0012@gmail.com
+  - Sadyr sadyr0012@gmail.com
 
 description: Ansible collection for deploy and manage homelab infrastructure objects.
 license:
-- GPL-2.0-or-later
+  - GPL-2.0-or-later
 
 license_file: ''
-tags: []
+tags:
+  - infrastructure
+  - homelab
+  - libvirt
+  - firewalld
 
 dependencies:
   community.libvirt: ">=2.1.0"
   community.general: ">=12.0.0"
   ansible.posix: ">=2.1.0"
 
-repository: http://example.com/repository
-documentation: http://docs.example.com
-homepage: http://example.com
-issues: http://example.com/issue/tracker
+repository: https://github.com/Sadyr/infralab
+documentation: https://github.com/Sadyr/infralab
+homepage: https://github.com/Sadyr/infralab
+issues: https://github.com/Sadyr/infralab/issues
 build_ignore: []
-
-

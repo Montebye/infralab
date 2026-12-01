@@ -200,19 +200,30 @@
 # upgrade to 0.5 therefore takes no automatic copy. An unchanged run changes nothing and takes
 # none, which keeps a second identical run at changed=0.
 # /var/backups belongs to no package on Rocky 9. The backup command and the nightly timer write
-# into the service's directory, so it exists before either runs.
-- name: Create the registry backup directories
+# into the service's directory, so it exists before either runs. An existing /var/backups is
+# the site's: the role creates it only when absent and never resets its owner or mode.
+- name: Inspect /var/backups
+  ansible.builtin.stat:
+    path: /var/backups
+  register: _lab_backups_stat
+  when: lab_selfservice_install
+
+- name: Create /var/backups when it is absent
   ansible.builtin.file:
-    path: "{{ item.path }}"
+    path: /var/backups
     state: directory
     owner: root
     group: root
-    mode: "{{ item.mode }}"
-  loop:
-    - path: /var/backups
-      mode: '0755'
-    - path: /var/backups/infralab-selfservice
-      mode: '0700'
+    mode: '0755'
+  when: lab_selfservice_install and not _lab_backups_stat.stat.exists
+
+- name: Create the registry backup directory
+  ansible.builtin.file:
+    path: /var/backups/infralab-selfservice
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
   when: lab_selfservice_install
 
 - name: Inspect the registry before the update

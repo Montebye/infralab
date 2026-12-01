@@ -1,0 +1,34 @@
+---
+profile: production
+offline: true
+
+# The collection stays below 1.0.0 until its first release.
+skip_list:
+  - galaxy[version-incorrect]
+
+# Linted: roles/lab_selfservice, roles/vms, roles/virt_node and
+# roles/firewalld/tasks/unmanaged_objects.yml. Every other role is legacy: it predates this
+# configuration and is not linted until it is reworked. Within roles/firewalld only the cleanup
+# file is maintained.
+exclude_paths:
+  - .git/
+  - .github/
+  - meta/
+  - roles/haproxy/
+  - roles/hosts/
+  - roles/hugo/
+  - roles/init/
+  - roles/ip_fabric/
+  - roles/k8s/
+  - roles/nginx/
+  - roles/postgres/
+  - roles/s3_file/
+  - roles/virt_network/
+  - roles/firewalld/defaults/
+  - roles/firewalld/templates/
+  - roles/firewalld/tasks/install.yml
+  - roles/firewalld/tasks/main.yml
+  - roles/firewalld/tasks/ports.yml
+  - roles/firewalld/tasks/protocols.yml
+  - roles/firewalld/tasks/rich_rules.yml
+  - roles/firewalld/tasks/services.yml
