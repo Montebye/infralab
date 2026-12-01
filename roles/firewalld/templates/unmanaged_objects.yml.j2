@@ -3,17 +3,10 @@ rich_rules:
 {% for zone in __firewalld_active_zones %}
 
 {% if __firewalld_zones[zone]['rich_rules'] | length != 0 %}
-{% if firewalld_rich_rules | length != 0 %}
-{% for rule in __firewalld_zones[zone]['rich_rules'] | difference(firewalld_rich_rules | selectattr('zone', 'equalto', zone) | map(attribute='rule')) %}
+{% for rule in __firewalld_zones[zone]['rich_rules'] | difference((firewalld_rich_rules + __firewalld_selfservice_rules) | selectattr('zone', 'equalto', zone) | map(attribute='rule')) %}
   - rule: {{ rule }}
     zone: {{ zone }}
 {% endfor %}
-{% else %}
-{% for rule in __firewalld_zones[zone]['rich_rules']  %}
-  - rule: {{ rule }}
-    zone: {{ zone }}
-{% endfor %}
-{% endif %}
 {% endif %}
 {% endfor %}
 

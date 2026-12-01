@@ -25,3 +25,5 @@ firewalld_services: []
 #    permanent: true
 #    offline: true
 #    immediate: true
+
+firewalld_selfservice_admin: /usr/local/sbin/lab-selfservice-admin

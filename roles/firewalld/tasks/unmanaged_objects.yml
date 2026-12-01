@@ -1,89 +1,156 @@
 ---
-- name: Check whether self-service owns persistent firewall rules
-  ansible.builtin.stat:
-    path: /etc/infralab-selfservice/policy.json
-  register: __firewalld_selfservice_policy
-  when: firewalld_unmanaged_objects_clean | bool
+- name: Name the self-service maintenance window of this run
+  ansible.builtin.set_fact:
+    __firewalld_selfservice_reason: firewalld cleanup
 
-- name: Refuse global cleanup when self-service ownership exists
+- name: Check whether the self-service administration command is installed
+  ansible.builtin.stat:
+    path: "{{ firewalld_selfservice_admin }}"
+  register: __firewalld_selfservice_admin_stat
+
+- name: Read self-service maintenance state before a global cleanup
+  ansible.builtin.command:
+    argv: ["{{ firewalld_selfservice_admin }}", status]
+  register: __firewalld_selfservice_status
+  changed_when: false
+  check_mode: false
+  when:
+    - __firewalld_selfservice_admin_stat.stat.exists
+    - firewalld_unmanaged_objects_clean | bool
+
+- name: Refuse global cleanup inside an administrator's maintenance window
   ansible.builtin.assert:
     that:
-      - not __firewalld_selfservice_policy.stat.exists
+      - (__firewalld_selfservice_status.stdout | from_json).maintenance is none
     fail_msg: >-
-      Global firewall cleanup cannot preserve dynamically registered self-service
-      rules. Disable firewalld_unmanaged_objects_clean and remove only explicitly
-      reviewed administrative objects; disabling admission does not release ownership.
-  when: firewalld_unmanaged_objects_clean | bool
+      Self-service maintenance is already active; the cleanup would end an
+      administrator's own window. End it with `lab-selfservice-admin maintenance end`
+      and run the cleanup again.
+  when:
+    - __firewalld_selfservice_admin_stat.stat.exists
+    - firewalld_unmanaged_objects_clean | bool
 
-- name: Get firewalld configuration
-  ansible.posix.firewalld_info:
-    active_zones: true
-  register: __firewalld_info
-
-- name: Define variable with zones information
-  ansible.builtin.set_fact:
-    __firewalld_zones:  "{{ __firewalld_info['firewalld_info']['zones'] }}"
-
-- name: Define list with active zone names
-  ansible.builtin.set_fact:
-    __firewalld_active_zones: "{{ __firewalld_info['collected_zones'] | list }}"
-
-- name: Define variable with unmanaged_[rich_rules,services,protocols,ports,etc]
-  ansible.builtin.set_fact:
-    __firewalld_unmanaged_objects: "{{ lookup('ansible.builtin.template','unmanaged_objects.yml.j2') | from_yaml | default({},true) }}"
-
-- name: Define variable if __firewalld_unmanaged_objects has not Null items
-  set_fact:
-    __firewalld_unmanaged_objects_empty: False
-  when: item[1] != None
-  loop: "{{ __firewalld_unmanaged_objects| items }}"
-
-- name: Show firewalld unmanaged objects, they can be cleaned by pass variable firewalld_unmanaged_objects_clean=true
-  ansible.builtin.debug:
-    msg: "WARNING !!! This task show unmanage rich_rules,ports,services,protocols etc. They could be cleaned by special boolean variable 'firewalld_unmanaged_objects_clean': {{ __firewalld_unmanaged_objects }}"
-  when: __firewalld_unmanaged_objects_empty is defined
-
-- name: Handle when firewalld_unmanaged_objects_clean is true and __firewalld_unmanaged_objects_empty is defined and has value False
+# Maintenance stops new requests and waits for operations in flight, so rules
+# registered by the service cannot appear between the export and the cleanup.
+- name: Unmanaged firewall objects inside self-service maintenance
   block:
-    - name: Clean unmanaged rich-rules
-      ansible.posix.firewalld:
-        permanent: true
-        state: "disabled"
-        zone: "{{ item['zone'] }}"
-        offline: true
-        rich_rule: "{{ item['rule'] }}"
-        immediate: true
-      loop: "{{ __firewalld_unmanaged_objects['rich_rules'] | default([],true)}}"
+    - name: Begin self-service maintenance for the cleanup
+      ansible.builtin.command:
+        argv: ["{{ firewalld_selfservice_admin }}", maintenance, begin, --exclusive, --reason, "{{ __firewalld_selfservice_reason }}"]
+      register: __firewalld_selfservice_maintenance
+      changed_when: true
+      when:
+        - __firewalld_selfservice_admin_stat.stat.exists
+        - firewalld_unmanaged_objects_clean | bool
 
-    - name: Clean unmanaged services
-      ansible.posix.firewalld:
-        permanent: true
-        state: "disabled"
-        zone: "{{ item['zone'] }}"
-        offline: true
-        service: "{{ item['service'] }}"
-        immediate: true
-      loop:  "{{ __firewalld_unmanaged_objects['services'] | default([],true)}}"
+    - name: Export rules owned by self-service
+      ansible.builtin.command:
+        argv: ["{{ firewalld_selfservice_admin }}", export-firewall]
+      register: __firewalld_selfservice_export
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: __firewalld_selfservice_admin_stat.stat.exists
 
-    - name: Clean unmanaged ports
-      ansible.posix.firewalld:
-        permanent: true
-        state: "disabled"
-        zone: "{{ item['zone'] }}"
-        offline: true
-        port: "{{ item['port'] }}"
-        immediate: true
-      loop:  "{{ __firewalld_unmanaged_objects['ports'] | default([],true)}}"
+    - name: Refuse cleanup when owned rules cannot be told apart
+      ansible.builtin.assert:
+        that:
+          - __firewalld_selfservice_export.rc == 0
+          - (__firewalld_selfservice_export.stdout | from_json).status == 'complete'
+        fail_msg: >-
+          lab-selfservice-admin export-firewall failed (exit status
+          {{ __firewalld_selfservice_export.rc }}); cleanup cannot tell
+          service-owned rules apart.
+      when:
+        - __firewalld_selfservice_admin_stat.stat.exists
+        - firewalld_unmanaged_objects_clean | bool
 
-    - name: Clean unmanaged protocols
-      ansible.posix.firewalld:
-        permanent: true
-        state: "disabled"
-        zone: "{{ item['zone'] }}"
-        offline: true
-        protocol: "{{ item['protocol'] }}"
-        immediate: true
-      loop:  "{{ __firewalld_unmanaged_objects['protocols'] | default([],true)}}"
-  when: 
-    - firewalld_unmanaged_objects_clean == true
-    - __firewalld_unmanaged_objects_empty is defined
+    - name: Define the list of service-owned rules
+      ansible.builtin.set_fact:
+        __firewalld_selfservice_rules: >-
+          {{ (__firewalld_selfservice_export.stdout | from_json).rules
+             if (__firewalld_selfservice_admin_stat.stat.exists and __firewalld_selfservice_export.rc == 0)
+             else [] }}
+
+    - name: Get firewalld configuration
+      ansible.posix.firewalld_info:
+        active_zones: true
+      register: __firewalld_info
+
+    - name: Define variable with zones information
+      ansible.builtin.set_fact:
+        __firewalld_zones:  "{{ __firewalld_info['firewalld_info']['zones'] }}"
+
+    - name: Define list with active zone names
+      ansible.builtin.set_fact:
+        __firewalld_active_zones: "{{ __firewalld_info['collected_zones'] | list }}"
+
+    - name: Define variable with unmanaged_[rich_rules,services,protocols,ports,etc]
+      ansible.builtin.set_fact:
+        __firewalld_unmanaged_objects: "{{ lookup('ansible.builtin.template','unmanaged_objects.yml.j2') | from_yaml | default({},true) }}"
+
+    - name: Define variable if __firewalld_unmanaged_objects has not Null items
+      ansible.builtin.set_fact:
+        __firewalld_unmanaged_objects_empty: False
+      when: item[1] != None
+      loop: "{{ __firewalld_unmanaged_objects| items }}"
+
+    - name: Show firewalld unmanaged objects, they can be cleaned by pass variable firewalld_unmanaged_objects_clean=true
+      ansible.builtin.debug:
+        msg: "WARNING !!! This task show unmanage rich_rules,ports,services,protocols etc. They could be cleaned by special boolean variable 'firewalld_unmanaged_objects_clean': {{ __firewalld_unmanaged_objects }}"
+      when: __firewalld_unmanaged_objects_empty is defined
+
+    - name: Handle when firewalld_unmanaged_objects_clean is true and __firewalld_unmanaged_objects_empty is defined and has value False
+      block:
+        - name: Clean unmanaged rich-rules
+          ansible.posix.firewalld:
+            permanent: true
+            state: "disabled"
+            zone: "{{ item['zone'] }}"
+            offline: true
+            rich_rule: "{{ item['rule'] }}"
+            immediate: true
+          loop: "{{ __firewalld_unmanaged_objects['rich_rules'] | default([],true)}}"
+
+        - name: Clean unmanaged services
+          ansible.posix.firewalld:
+            permanent: true
+            state: "disabled"
+            zone: "{{ item['zone'] }}"
+            offline: true
+            service: "{{ item['service'] }}"
+            immediate: true
+          loop:  "{{ __firewalld_unmanaged_objects['services'] | default([],true)}}"
+
+        - name: Clean unmanaged ports
+          ansible.posix.firewalld:
+            permanent: true
+            state: "disabled"
+            zone: "{{ item['zone'] }}"
+            offline: true
+            port: "{{ item['port'] }}"
+            immediate: true
+          loop:  "{{ __firewalld_unmanaged_objects['ports'] | default([],true)}}"
+
+        - name: Clean unmanaged protocols
+          ansible.posix.firewalld:
+            permanent: true
+            state: "disabled"
+            zone: "{{ item['zone'] }}"
+            offline: true
+            protocol: "{{ item['protocol'] }}"
+            immediate: true
+          loop:  "{{ __firewalld_unmanaged_objects['protocols'] | default([],true)}}"
+      when:
+        - firewalld_unmanaged_objects_clean | bool
+        - __firewalld_unmanaged_objects_empty is defined
+
+  always:
+    - name: End self-service maintenance after the cleanup
+      ansible.builtin.command:
+        argv: ["{{ firewalld_selfservice_admin }}", maintenance, end, --reason, "{{ __firewalld_selfservice_reason }}"]
+      changed_when: true
+      when:
+        - __firewalld_selfservice_maintenance is defined
+        - __firewalld_selfservice_maintenance is succeeded
+        - __firewalld_selfservice_maintenance is not skipped
