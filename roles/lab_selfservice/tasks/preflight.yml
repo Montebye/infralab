@@ -19,10 +19,41 @@
       - systemd
   changed_when: false
 
-- name: Require an existing dedicated managed storage mount
+- name: Look for the dedicated managed storage mount of the default class
   ansible.builtin.command:
     argv: [/usr/bin/mountpoint, -q, /var/lib/libvirt/images/selfservice]
+  register: _lab_default_mount
   changed_when: false
+  failed_when: false
+
+- name: Require an existing dedicated managed storage mount
+  ansible.builtin.assert:
+    that: _lab_default_mount.rc == 0
+    fail_msg: >-
+      /var/lib/libvirt/images/selfservice is not a mountpoint; every storage class needs a pool
+      mounted on its root by virt_node_selfservice_pools, and virt_node_selfservice_default_pool
+      must equal lab_selfservice_default_storage_class.
+
+- name: Look for the dedicated managed storage mount of every other storage class
+  ansible.builtin.command:
+    argv: [/usr/bin/mountpoint, -q, '{{ item }}']
+  register: _lab_class_mounts
+  changed_when: false
+  failed_when: false
+  loop: >-
+    {{ lab_selfservice_storage_classes | reject('equalto', lab_selfservice_default_storage_class)
+       | map('regex_replace', '^', '/var/lib/libvirt/images/selfservice-') | list }}
+
+- name: Require an existing dedicated managed storage mount for every other storage class
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: >-
+      {{ item.item }} is not a mountpoint; every storage class needs a pool mounted on its root by
+      virt_node_selfservice_pools, and virt_node_selfservice_default_pool must equal
+      lab_selfservice_default_storage_class.
+  loop: '{{ _lab_class_mounts.results }}'
+  loop_control:
+    label: '{{ item.item }}'
 
 - name: Read approved image checksums without changing images
   ansible.builtin.stat:

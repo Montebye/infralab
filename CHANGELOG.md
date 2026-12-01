@@ -20,13 +20,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Role `virt_node`: libvirt daemon mode detection (`virt_node_libvirt_mode`, a different mode is
   applied only with `virt_node_libvirt_convert: true`), clean guest shutdown
   (`virt_node_guests_parallel_shutdown`, `virt_node_guests_shutdown_timeout`), a persistent
-  journal, an optional self-service pool filesystem (`virt_node_selfservice_pool`) and base image
-  download with SHA256 verification (`virt_node_images`).
+  journal, optional self-service pool filesystems per storage class
+  (`virt_node_selfservice_pools`, `virt_node_selfservice_default_pool`) and base image download
+  with SHA256 verification (`virt_node_images`).
+- Storage classes for self-service disks (separate pools with separate budgets): role `virt_node`
+  mounts one pool per class, the default class on `/var/lib/libvirt/images/selfservice` and any
+  other on `/var/lib/libvirt/images/selfservice-<class>`; role `lab_selfservice` takes
+  `lab_selfservice_storage_classes` (default `[ssd]`) and `lab_selfservice_default_storage_class`
+  (default `ssd`), validates them, includes them in the deployment intent, writes them to
+  `settings.json`, and checks, creates and labels every class root. The role requires a service
+  release that reads these settings.
 - Role `init`: an optional `uid` for a user and `append_groups`/`groups` handling of supplementary
   groups.
 
 ### Changed
 
+- Role `vms` refuses disk paths under every self-service root, `selfservice` and
+  `selfservice-<class>` (class names `^[a-z][a-z0-9]{0,15}$`); siblings such as
+  `selfservice-backup.qcow2` still pass.
+- Role `virt_node`: `virt_node_selfservice_pool` is replaced by `virt_node_selfservice_pools`
+  (a map from class to `device` or `file`) plus `virt_node_selfservice_default_pool`. There is no
+  compatibility shim: a host that still sets the old variable fails the role with a message naming
+  the replacement.
 - Role `vms` is administrative only. VM names matching the reserved pattern (`^ss-[0-9]+-`) and
   disk paths below `/var/lib/libvirt/images/selfservice` are refused: self-service VMs are
   provisioned by the self-service executor.

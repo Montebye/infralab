@@ -57,6 +57,7 @@
       - lab_selfservice_account_keys
       - lab_selfservice_audit_timer
       - lab_selfservice_backup_timer
+      - lab_selfservice_default_storage_class
       - lab_selfservice_disk_budget_confirmed
       - lab_selfservice_enabled
       - lab_selfservice_install
@@ -70,6 +71,7 @@
       - lab_selfservice_required_protected_networks
       - lab_selfservice_required_protected_ports
       - lab_selfservice_settings
+      - lab_selfservice_storage_classes
 
 - name: Inspect successful deployment receipt
   ansible.builtin.stat:

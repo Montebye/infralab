@@ -20,7 +20,11 @@ virt_node_modular_sockets:
   - virtproxyd.socket
   - virtlogd.socket
   - virtlockd.socket
-# Either {device: /dev/disk/by-id/...} or {file: {path: /var/lib/..., size_gib: 20}} (test hosts only).
-virt_node_selfservice_pool: {}
+# Storage class -> {device: /dev/disk/by-id/...} or {file: {path: /var/lib/..., size_gib: 20}} (file
+# only on test hosts). The default pool is mounted on /var/lib/libvirt/images/selfservice, every
+# other pool on /var/lib/libvirt/images/selfservice-<class>.
+virt_node_selfservice_pools: {}
+# The class whose pool owns /var/lib/libvirt/images/selfservice; required when pools are given.
+virt_node_selfservice_default_pool: ''
 # List of {dest: /abs/path.qcow2, src: https://... or /abs/path, sha256: <64 hex>}.
 virt_node_images: []

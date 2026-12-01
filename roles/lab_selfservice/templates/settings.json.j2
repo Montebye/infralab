@@ -1,1 +1,1 @@
-{{ lab_selfservice_settings | combine({'schema_version': 1}) | to_nice_json }}
+{{ lab_selfservice_settings | combine({'schema_version': 1, 'storage_classes': lab_selfservice_storage_classes, 'default_storage_class': lab_selfservice_default_storage_class}) | to_nice_json }}

@@ -15,6 +15,18 @@
     - {path: /var/lib/libvirt/images/selfservice, mode: '0711'}
     - {path: /var/log/libvirt/qemu/selfservice, mode: '0700'}
 
+- name: Create the pool directories of the other storage classes
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    follow: false
+    owner: root
+    group: root
+    mode: '0711'
+  loop: >-
+    {{ lab_selfservice_storage_classes | reject('equalto', lab_selfservice_default_storage_class)
+       | map('regex_replace', '^', '/var/lib/libvirt/images/selfservice-') | list }}
+
 - name: Create the private release staging area
   ansible.builtin.file:
     path: /var/lib/infralab-selfservice/releases
@@ -181,4 +193,16 @@
       - /var/lib/libvirt/images/selfservice
       - /var/log/libvirt/qemu/selfservice
   changed_when: false
+  when: not ansible_check_mode
+
+- name: Restore only the pool directory labels of the other storage classes
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/restorecon
+      - -F
+      - '{{ item }}'
+  changed_when: false
+  loop: >-
+    {{ lab_selfservice_storage_classes | reject('equalto', lab_selfservice_default_storage_class)
+       | map('regex_replace', '^', '/var/lib/libvirt/images/selfservice-') | list }}
   when: not ansible_check_mode

@@ -28,6 +28,17 @@ archive.
   admission included (step 1), adds `schema_version: 1` (do not set it yourself) and installs
   `/etc/infralab-selfservice/settings.json` (0600), which `lab-selfservice-admin` reads for every
   command. The three `participant_*` values also set the participant slice limits.
+- `lab_selfservice_storage_classes` (default `[ssd]`) and `lab_selfservice_default_storage_class`
+  (default `ssd`): the storage classes of the disk pools, 1 to 8 unique names matching
+  `^[a-z][a-z0-9]{0,15}$`, and the default among them. They are written to `settings.json` as
+  `storage_classes` and `default_storage_class` (do not put them in `lab_selfservice_settings`,
+  which takes integers only). The default class owns `/var/lib/libvirt/images/selfservice`, every
+  other class owns `/var/lib/libvirt/images/selfservice-<class>`. Each root must be a mounted
+  dedicated filesystem (`virt_node_selfservice_pools`; its default pool must equal the default
+  class). Both variables are deployment intent: changing them closes admission for that run. Do
+  not change the default class once VMs exist; the service refuses VM rows whose class has no
+  root. `disk_gib` in the policy is a map class to GiB from policy schema 3 and `policy check`
+  validates it against these classes.
 - `lab_selfservice_required_protected_ports`: ports the policy's `protected_ports` must
   contain, default `[]`; integers. The service no longer requires particular ports itself.
 - `lab_selfservice_required_protected_networks`: networks the policy's `protected_networks` must
@@ -140,12 +151,14 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    closed gate, so no participant request changes the registry meanwhile, and before the
    installer swaps trees or migrates. An unchanged run takes no backup (it keeps `changed=0`),
    and neither does `--check`. A failed backup stops the play with admission closed.
-4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, each policy
+4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice` and the mounted
+   pool `/var/lib/libvirt/images/selfservice-<class>` of every other storage class, each policy
    image file matching its `sha256`, an executable `/usr/bin/genisoimage` and real Linux bridges
    for every policy network.
 5. Install:
    - creates `/var/lib/infralab-selfservice` (0700), `/etc/infralab-selfservice` (0755), the pool
-     directory (0711) and `/var/lib/infralab-selfservice/releases` (0700); a symbolic link or a
+     directory and the pool directory of every other storage class (0711) and
+     `/var/lib/infralab-selfservice/releases` (0700); a symbolic link or a
      file in place of any of them stops the play;
    - checks the release record `releases/installed` before anything is copied;
    - copies `files/verify-release.py` to `/var/lib/infralab-selfservice/verify-release.py` and the
@@ -162,7 +175,7 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
      removes every other entry directly below `releases/`; links are removed, never followed;
    - reloads systemd (`daemon_reload`) whenever the installer reported a change, so units of the
      release such as `infralab-selfservice.slice` are loaded before admission can reopen;
-   - restores the label of the pool directory itself, never recursively: libvirt owns the labels
+   - restores the label of each pool directory itself, never recursively: libvirt owns the labels
      of guest disks.
 6. Installs `settings.json`, then the policy through the template's `validate:`, which runs
    `lab-selfservice-admin policy check` on the candidate: a policy the service refuses is never
@@ -236,8 +249,9 @@ profile 2 VM exists: 0.3 does not verify profile 2 VMs.
 
 Prepare virtualization, networking, firewall, the participants' personal accounts with stable
 UIDs matching the policy, approved standalone images, bridges and a dedicated mounted filesystem
-at `/var/lib/libvirt/images/selfservice` with capacity for the full virtual disk budget plus
-overhead. Use `virt_node` and `init` administratively first. Participant `init_users` must omit
+at `/var/lib/libvirt/images/selfservice` (and one at `/var/lib/libvirt/images/selfservice-<class>`
+for every other storage class), each with capacity for the full virtual disk budget of its class
+plus overhead. Use `virt_node` and `init` administratively first. Participant `init_users` must omit
 `sudoers_rule` and privileged groups; `init` appends groups, so existing grants need explicit
 administrator removal. Preserve administrators' access.
 

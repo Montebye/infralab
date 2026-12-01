@@ -18,7 +18,8 @@ monolithic units are still enabled therefore changes them, even with `auto`.
 | `virt_node_modular_sockets` | ten `virt*d.socket` units | Enabled and started in modular mode. |
 | `virt_node_guests_parallel_shutdown` | `10` | `PARALLEL_SHUTDOWN` of `libvirt-guests` (always managed). |
 | `virt_node_guests_shutdown_timeout` | `300` | `SHUTDOWN_TIMEOUT` of `libvirt-guests`. |
-| `virt_node_selfservice_pool` | `{}` | Exactly one of `device: /dev/...` or `file: {path, size_gib}` (test hosts only). Creates xfs (never forced) and mounts it at `/var/lib/libvirt/images/selfservice`. |
+| `virt_node_selfservice_pools` | `{}` | Storage class (`^[a-z][a-z0-9]{0,15}$`, 1 to 8) mapped to exactly one of `device: /dev/...` or `file: {path, size_gib}` (test hosts only). No device or file may serve two classes. Each pool gets an xfs filesystem (never forced) mounted on its class root. The single-pool variable `virt_node_selfservice_pool` is gone, without a shim. |
+| `virt_node_selfservice_default_pool` | `''` | The class that owns `/var/lib/libvirt/images/selfservice`; required (and must be a key of the pools) when pools are given. Every other class is mounted at `/var/lib/libvirt/images/selfservice-<class>`. It must equal `lab_selfservice_default_storage_class`. |
 | `virt_node_images` | `[]` | Entries `{dest, src, sha256}`; `src` is an http(s) URL or a local path. Each image must be a standalone qcow2. |
 
 Mode detection reads the active state of `virtqemud.socket`/`virtqemud.service` and

@@ -7,10 +7,13 @@
     fail_msg: >-
       VM {{ item.name }} uses a name matching {{ vms_reserved_name_pattern }} or a disk or file
       path at or below {{ vms_reserved_disk_path }}; this name space belongs to self-service, not
-      to this role.
+      to this role (the roots of further storage classes, {{ vms_reserved_disk_path }}-<class>,
+      belong to it too).
     quiet: true
   vars:
-    __vms_guard_reserved: '^{{ vms_reserved_disk_path | ansible.builtin.normpath | ansible.builtin.regex_escape }}(/|$)'
+    # Each storage class has its own root, <reserved path>-<class>; the class name pattern is the one
+    # the service enforces.
+    __vms_guard_reserved: '^{{ vms_reserved_disk_path | ansible.builtin.normpath | ansible.builtin.regex_escape }}(-[a-z][a-z0-9]{0,15})?(/|$)'
     # disk.yml and cloudinit.yml write exactly these four files; a name with ../ can leave
     # disk.path, and a name ending in /.. is folded only before the suffix is appended, so the
     # directory and each written file path are checked, not the <disk.path>/<name> stem.

@@ -1,0 +1,73 @@
+---
+- name: Work out the root of this pool
+  ansible.builtin.set_fact:
+    virt_node_pool_root: >-
+      /var/lib/libvirt/images/selfservice{{ '' if virt_node_pool.key == virt_node_selfservice_default_pool else '-' ~ virt_node_pool.key }}
+
+- name: Look at the pool device
+  ansible.builtin.stat:
+    path: "{{ virt_node_pool.value.device }}"
+  register: virt_node_pool_device
+  when: virt_node_pool.value.device is defined
+
+- name: Check that the pool device is a block device
+  ansible.builtin.assert:
+    that: virt_node_pool_device.stat.exists and virt_node_pool_device.stat.isblk
+    fail_msg: >-
+      virt_node_selfservice_pools.{{ virt_node_pool.key }}.device {{ virt_node_pool.value.device }} is not an
+      existing block device.
+  when: virt_node_pool.value.device is defined
+
+- name: Create the pool backing file
+  ansible.builtin.command:
+    argv:
+      - fallocate
+      - --length
+      - "{{ virt_node_pool.value.file.size_gib | int }}G"
+      - "{{ virt_node_pool.value.file.path }}"
+    creates: "{{ virt_node_pool.value.file.path }}"
+  when: virt_node_pool.value.file is defined
+
+- name: Protect the pool backing file from other local accounts
+  ansible.builtin.file:
+    path: "{{ virt_node_pool.value.file.path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when: virt_node_pool.value.file is defined
+
+- name: Ensure the pool mount point exists
+  ansible.builtin.file:
+    path: "{{ virt_node_pool_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+
+- name: Create the pool filesystem only on a device that has none
+  community.general.filesystem:
+    fstype: xfs
+    dev: "{{ virt_node_pool.value.device | default(virt_node_pool.value.file.path) }}"
+    force: false
+
+- name: Mount the pool filesystem
+  ansible.posix.mount:
+    path: "{{ virt_node_pool_root }}"
+    src: "{{ virt_node_pool.value.device | default(virt_node_pool.value.file.path) }}"
+    fstype: xfs
+    opts: "{{ 'loop' if virt_node_pool.value.file is defined else 'defaults' }}"
+    state: mounted
+
+- name: Ensure the mounted pool root is owned by root with mode 0711
+  ansible.builtin.file:
+    path: "{{ virt_node_pool_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+
+- name: Restore the SELinux context of the pool mount point
+  ansible.builtin.command:
+    argv: [restorecon, -v, "{{ virt_node_pool_root }}"]
+  register: virt_node_restorecon
+  changed_when: virt_node_restorecon.stdout | length > 0
