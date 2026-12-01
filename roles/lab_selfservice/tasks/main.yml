@@ -18,6 +18,8 @@
     - lab_selfservice_manage_enforcement
     - lab_selfservice_manage_network_guard
     - lab_selfservice_manage_accounts
+    - lab_selfservice_backup_timer
+    - lab_selfservice_audit_timer
 
 - name: Require the supported platform and explicit activation evidence
   ansible.builtin.assert:
@@ -53,6 +55,8 @@
     _lab_intent_names:
       - lab_selfservice_access_audit_confirmed
       - lab_selfservice_account_keys
+      - lab_selfservice_audit_timer
+      - lab_selfservice_backup_timer
       - lab_selfservice_disk_budget_confirmed
       - lab_selfservice_enabled
       - lab_selfservice_install
@@ -190,6 +194,45 @@
   changed_when: false
   when: _lab_admin_stat.stat.exists and not ansible_check_mode
 
+# Admission is closed and the receipt forgotten by now, and nothing below has changed the host
+# yet, so the copy holds the registry as the running release left it. The installed release must
+# know `backup` (0.5): an older administrator command would exit with a usage error. The first
+# upgrade to 0.5 therefore takes no automatic copy. An unchanged run changes nothing and takes
+# none, which keeps a second identical run at changed=0.
+# /var/backups belongs to no package on Rocky 9. The backup command and the nightly timer write
+# into the service's directory, so it exists before either runs.
+- name: Create the registry backup directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: /var/backups
+      mode: '0755'
+    - path: /var/backups/infralab-selfservice
+      mode: '0700'
+  when: lab_selfservice_install
+
+- name: Inspect the registry before the update
+  ansible.builtin.stat:
+    path: /var/lib/infralab-selfservice/state.sqlite3
+  register: _lab_registry_stat
+  when: _lab_admin_stat.stat.exists and not ansible_check_mode
+
+- name: Back up the registry before a changed deployment
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/lab-selfservice-admin, backup]
+  register: _lab_pre_update_backup
+  changed_when: (_lab_pre_update_backup.stdout | from_json).status == 'complete'
+  when: >-
+    _lab_deployment_changed | bool and not ansible_check_mode and
+    _lab_admin_stat.stat.exists and (_lab_registry_stat.stat.exists | default(false)) and
+    _lab_installed_manifest.content is defined and
+    (_lab_installed_manifest.content | b64decode | from_json).service_version is
+    version('0.5', '>=')
+
 - name: Validate prepared host prerequisites
   ansible.builtin.include_tasks: preflight.yml
   when: lab_selfservice_install
@@ -267,6 +310,20 @@
 - name: Install or verify guest management protection
   ansible.builtin.include_tasks: network.yml
   when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
+
+# The units come with the release (install.yml reloads systemd). Check mode may run on a host
+# that does not have them yet.
+- name: Enable or disable the backup and drift audit timers
+  ansible.builtin.systemd_service:
+    name: "{{ item.unit }}"
+    enabled: "{{ item.enabled }}"
+    state: "{{ 'started' if item.enabled else 'stopped' }}"
+  loop:
+    - unit: infralab-selfservice-backup.timer
+      enabled: "{{ lab_selfservice_backup_timer }}"
+    - unit: infralab-selfservice-audit.timer
+      enabled: "{{ lab_selfservice_audit_timer }}"
+  when: lab_selfservice_install and not ansible_check_mode
 
 - name: Record the fully checked deployment intent
   ansible.builtin.copy:

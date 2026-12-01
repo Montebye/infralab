@@ -15,3 +15,5 @@ lab_selfservice_required_protected_networks: []
 lab_selfservice_manage_accounts: false
 lab_selfservice_account_keys: {}
 lab_selfservice_protected_accounts: []
+lab_selfservice_backup_timer: true
+lab_selfservice_audit_timer: true

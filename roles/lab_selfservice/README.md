@@ -40,6 +40,12 @@ archive.
   `lab_selfservice_management_protection_confirmed`, `lab_selfservice_access_audit_confirmed`.
   Each must be a real boolean: the first task refuses a string, number or null before anything
   else, so pass `-e '{"lab_selfservice_enabled": false}'` or a vars file, not `-e name=false`.
+- `lab_selfservice_backup_timer` and `lab_selfservice_audit_timer` (default `true`, real booleans,
+  part of the deployment intent): enable and start, or disable and stop,
+  `infralab-selfservice-backup.timer` (03:15, `lab-selfservice-admin backup`) and
+  `infralab-selfservice-audit.timer` (04:15, plain `lab-selfservice-admin audit`, the drift
+  audit; exit 3 marks the unit failed). Both add up to 900 s of random delay. The role itself never
+  runs the drift audit: `audit --deployment` keeps its meaning of runtime and access checks.
 - `lab_selfservice_manage_accounts` (default `false`): when `true`, the role creates or completes
   the policy users after it installs the checked policy and before it sets the group membership
   (`tasks/accounts.yml`). It refuses, before any change, a policy username listed in `lab_selfservice_protected_accounts` (default `[]`; the test
@@ -122,6 +128,15 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    which waits without a bound. A manifest that cannot be read or names no `X.Y.Z` version stops
    the play. That path is the one payload file name the role knows; the read goes once no host
    runs a release before 0.3.
+   It also creates `/var/backups` (0755, absent on a bare host) and `/var/backups/infralab-selfservice`
+   (0700), the backup directory of the command and the timer.
+   On a changed deployment, once the drain passed and nothing has changed yet, it runs
+   `lab-selfservice-admin backup` when the registry exists and the installed release is 0.5 or
+   later (older administrator commands have no `backup`, so the first upgrade to 0.5 takes no
+   automatic copy: copy the registry by hand first). It sits after the receipt removal and the
+   closed gate, so no participant request changes the registry meanwhile, and before the
+   installer swaps trees or migrates. An unchanged run takes no backup (it keeps `changed=0`),
+   and neither does `--check`. A failed backup stops the play with admission closed.
 4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, each policy
    image file matching its `sha256`, an executable `/usr/bin/genisoimage` and real Linux bridges
    for every policy network.
@@ -180,7 +195,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     of a UID that left the policy once no domain refers to it, and removes the
     `/etc/infralab-selfservice/network-filter.xml` of earlier releases. It then always runs
     `network check`, which fails when an installed filter is missing or differs from the policy.
-11. Writes the receipt, then the admission marker and the open Polkit rule, last.
+11. Enables or disables the two timers (`systemd_service`; skipped in `--check`).
+12. Writes the receipt, then the admission marker and the open Polkit rule, last.
 
 ## What the role does not do
 
