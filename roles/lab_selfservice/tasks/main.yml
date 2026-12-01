@@ -120,6 +120,15 @@
       {{ _lab_deployment_changed or not lab_selfservice_enabled or not _lab_admin_stat.stat.exists or
          (_lab_unchanged_install.rc | default(0)) != 0 or (_lab_unchanged_audit.rc | default(0)) != 0 }}
 
+# Every task above is read-only. A changed run that fails from here on leaves no receipt, so the
+# next run takes the full path instead of auditing this run's partial work as unchanged. Keyed on
+# the changed intent alone: a failed unchanged-runtime audit keeps the receipt and stays an alarm.
+- name: Forget the receipt before the first change of a changed deployment
+  ansible.builtin.file:
+    path: /etc/infralab-selfservice/deployment-receipt
+    state: absent
+  when: _lab_deployment_changed | bool and not ansible_check_mode
+
 - name: Remove admission marker before updates or disablement
   ansible.builtin.file:
     path: /etc/infralab-selfservice/enabled
@@ -199,12 +208,25 @@
     mode: '0600'
   when: lab_selfservice_install
 
+# The service refuses a candidate before it replaces policy.json and before any account or group
+# change: policy check reads the settings installed above and the registry without the lock.
+# Check mode runs no validate.
+- name: Install the explicit policy without generating credentials
+  ansible.builtin.template:
+    src: policy.json.j2
+    dest: /etc/infralab-selfservice/policy.json
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/local/sbin/lab-selfservice-admin policy check %s
+  when: lab_selfservice_install
+
 # Accounts exist before policy.yml looks them up and sets the group membership.
 - name: Create or complete the participant accounts
   ansible.builtin.include_tasks: accounts.yml
   when: lab_selfservice_install and lab_selfservice_manage_accounts
 
-- name: Install validated administrative policy
+- name: Set the group membership of the installed policy
   ansible.builtin.include_tasks: policy.yml
   when: lab_selfservice_install
 

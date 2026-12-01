@@ -41,11 +41,13 @@ archive.
   Each must be a real boolean: the first task refuses a string, number or null before anything
   else, so pass `-e '{"lab_selfservice_enabled": false}'` or a vars file, not `-e name=false`.
 - `lab_selfservice_manage_accounts` (default `false`): when `true`, the role creates or completes
-  the policy users before it installs the policy (`tasks/accounts.yml`). It refuses, before any
-  change, a policy username listed in `lab_selfservice_protected_accounts` (default `[]`; the test
+  the policy users after it installs the checked policy and before it sets the group membership
+  (`tasks/accounts.yml`). It refuses, before any change, a policy username listed in `lab_selfservice_protected_accounts` (default `[]`; the test
   profile lists `akuznetsov`, `cloudlab`, `root`), a key owner that is not a policy username, a
   UID outside 1000–59999 and a key that is not one plain public key line (no options, no newline). An existing account must already have the policy UID; the role never changes a
-  UID and never removes an account. Each user gets shell `/bin/bash`, a home directory and, with
+  UID and never removes an account. Before it changes any account it runs
+  `lab-selfservice-admin account-check` for every existing policy account, so an account in a
+  privileged group stops the run instead of losing its groups. Each user gets shell `/bin/bash`, a home directory and, with
   `append: false`, exactly the group `lab-selfservice` when `enabled` and no supplementary group
   otherwise, so disabling a user in the policy removes it from the group on the next run.
 - `lab_selfservice_account_keys` (default `{}`): map of policy username to a list of SSH public
@@ -109,7 +111,9 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    closes the Polkit gate first, so the installer never replaces files while participants are
    admitted. A failed audit (a hand-broken `policy.json` fails it too) then stops the play with
    admission closed; fix the cause and run the role again. A failed `verify-install` instead
-   lets the run repair the installation.
+   lets the run repair the installation. A changed digest also removes the receipt before the
+   first change, so after a failed run that changed the intent the next run takes this closed
+   path again; a failed run of an unchanged deployment, its audit included, keeps the receipt.
 3. Runs `lab-selfservice-admin check --wait 300` when the administrator command exists. It waits
    at most 300 s for the registry lock, so running operations finish before anything changes;
    any failure stops the play. The installed release decides the command: `--wait` arrived in
@@ -121,8 +125,6 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
 4. Preflight: required RPMs, the mounted pool `/var/lib/libvirt/images/selfservice`, each policy
    image file matching its `sha256`, an executable `/usr/bin/genisoimage` and real Linux bridges
    for every policy network.
-4a. With `lab_selfservice_manage_accounts`, creates the group `lab-selfservice` and the policy
-   accounts and installs their keys (see Inputs), before steps 5 and 6.
 5. Install:
    - creates `/var/lib/infralab-selfservice` (0700), `/etc/infralab-selfservice` (0755), the pool
      directory (0711) and `/var/lib/infralab-selfservice/releases` (0700); a symbolic link or a
@@ -144,8 +146,14 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
      release such as `infralab-selfservice.slice` are loaded before admission can reopen;
    - restores the label of the pool directory itself, never recursively: libvirt owns the labels
      of guest disks.
-6. Installs `settings.json`, then the policy and the exact membership of the `lab-selfservice`
-   group (existing accounts with matching UIDs only).
+6. Installs `settings.json`, then the policy through the template's `validate:`, which runs
+   `lab-selfservice-admin policy check` on the candidate: a policy the service refuses is never
+   installed, and the play stops before any account or group change. A `--check` run does not
+   validate. With `lab_selfservice_manage_accounts` it then runs `lab-selfservice-admin
+   account-check USER UID` for every existing policy account, creates the group
+   `lab-selfservice` and the policy accounts and installs their keys (see Inputs). Last it sets
+   the exact membership of the `lab-selfservice` group (existing accounts with matching UIDs
+   only).
 7. Runs `lab-selfservice-admin migrate` on every installing run. It brings the registry to the
    schema of the installed release, with a backup, and reports a change only when a step ran;
    at the current schema it changes nothing. Every other command that opens the registry
@@ -155,7 +163,11 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    schema: fix the cause, run `/usr/local/sbin/lab-selfservice-admin migrate` as root (it backs
    up the registry first) and run the role again. A failure after the installer has swapped the
    trees and before `migrate` (the rest of step 5, or step 6: the settings and the policy) needs
-   the same manual `migrate`, because the next run's drain refuses the old schema.
+   the same manual `migrate`, because the next run's drain refuses the old schema. `policy check`
+   refuses an older registry schema too, so a policy change in the same run as a registry schema
+   upgrade stops in step 6 and needs that manual `migrate`. That recovery works only when the
+   installed policy is one the new release accepts: install 0.4 over 0.3 (registry schema 4 on
+   both sides), never directly over 0.2, whose schema 1 policy 0.4 refuses.
 8. Enforcement: refuses privileged accounts through
    `lab-selfservice-admin account-check USER UID` before any restriction, then writes the
    participant slice drop-ins (`CPUQuota`, `MemoryMax`, `MemorySwapMax=0`, `TasksMax`) and the
@@ -195,7 +207,8 @@ archives. Roll back with a snapshot, or with the previous format 2 archive and i
 previously installed one stays in `releases/`) when that release is 0.4 or later. This role
 cannot install a release before 0.4: it requires policy schema 2, which those releases refuse.
 Rolling back to 0.3 needs a snapshot, or the collection before policy schema 2 (commit b118a3b)
-with the schema 1 policy and `lab_selfservice_image_sha256`.
+with the schema 1 policy and `lab_selfservice_image_sha256`. The latter works only before any
+profile 2 VM exists: 0.3 does not verify profile 2 VMs.
 
 ## Administrative warnings
 

@@ -32,6 +32,21 @@
   loop_control:
     label: '{{ item.item.username }}'
 
+# The same check enforcement.yml runs later, made before the user task below would set the
+# supplementary groups of an administrator named in the policy by mistake.
+- name: Refuse a privileged existing account before changing any account
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/lab-selfservice-admin
+      - account-check
+      - '{{ item.item.username }}'
+      - '{{ item.item.uid | string }}'
+  loop: '{{ _lab_account_lookup.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: item.ansible_facts.getent_passwd[item.item.username] is not none
+  changed_when: false
+
 - name: Create or complete the policy accounts
   ansible.builtin.user:
     name: '{{ item.username }}'

@@ -40,11 +40,3 @@
     (ansible_facts.getent_group['lab-selfservice'][2].split(',') | reject('equalto', '') | sort | list) !=
     (lab_selfservice_policy.users | selectattr('enabled') | map(attribute='username') | sort | list)
   changed_when: true
-
-- name: Install the explicit policy without generating credentials
-  ansible.builtin.template:
-    src: policy.json.j2
-    dest: /etc/infralab-selfservice/policy.json
-    owner: root
-    group: root
-    mode: '0600'
