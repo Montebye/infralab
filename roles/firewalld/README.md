@@ -22,6 +22,11 @@ cleanup would remove them. When `firewalld_selfservice_admin` (default
 4. treats the exported rules as managed, so the cleanup never removes them;
 5. ends the maintenance it began with `maintenance end --reason`, also when the cleanup failed.
 
+An interrupted cleanup (a lost SSH connection, Ctrl-C) leaves its maintenance marker, and
+participants stay blocked. The next cleanup refuses to run while the marker exists. After checking
+that no cleanup is running, end it with
+`lab-selfservice-admin maintenance end --reason "firewalld cleanup"`.
+
 Without the command nothing of this runs and the cleanup behaves as before. Keep
 `firewalld_unmanaged_objects_clean: false` whenever self-service policy exists unless the cleanup
 has been reviewed; preserve management and iDRAC rules.

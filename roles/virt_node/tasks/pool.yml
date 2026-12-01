@@ -35,6 +35,14 @@
     creates: "{{ virt_node_selfservice_pool.file.path }}"
   when: virt_node_selfservice_pool.file is defined
 
+- name: Protect the pool backing file from other local accounts
+  ansible.builtin.file:
+    path: "{{ virt_node_selfservice_pool.file.path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when: virt_node_selfservice_pool.file is defined
+
 - name: Ensure the pool mount point exists
   ansible.builtin.file:
     path: /var/lib/libvirt/images/selfservice

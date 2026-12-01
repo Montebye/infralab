@@ -11,8 +11,10 @@ archive.
 
 - `lab_selfservice_release_archive`: absolute controller path of the reviewed archive. Only the
   content counts: the path is excluded from the deployment digest. The archive must be a release
-  of 0.4 or later: this role requires policy schema 2, which earlier releases refuse. An installed
-  0.2.0 is upgraded (step 3).
+  of 0.5 or later: the role enables the backup and audit timers that 0.5 ships (a 0.4 archive works
+  only with `lab_selfservice_backup_timer` and `lab_selfservice_audit_timer` both `false`), and it
+  requires policy schema 2, which releases before 0.4 refuse. An installed 0.2.0 is upgraded
+  (step 3).
 - `lab_selfservice_release_sha256`: SHA256 of that archive. It identifies the release; a version
   number does not.
 - `lab_selfservice_policy`: the complete administrative policy, installed as
@@ -223,8 +225,9 @@ kit is not touched; remove it administratively when nothing needs it.
 
 There is no downgrade to a release of format 1 through this role: the verifier refuses format 1
 archives. Roll back with a snapshot, or with the previous format 2 archive and its SHA256 (the
-previously installed one stays in `releases/`) when that release is 0.4 or later. This role
-cannot install a release before 0.4: it requires policy schema 2, which those releases refuse.
+previously installed one stays in `releases/`) when that release is 0.5 or later; a rollback to
+0.4 needs both timer flags `false` first, because 0.4 has no `backup` and no plain `audit`. This
+role cannot install a release before 0.4: it requires policy schema 2, which those releases refuse.
 Rolling back to 0.3 needs a snapshot, or the collection before policy schema 2 (commit b118a3b)
 with the schema 1 policy and `lab_selfservice_image_sha256`. The latter works only before any
 profile 2 VM exists: 0.3 does not verify profile 2 VMs.

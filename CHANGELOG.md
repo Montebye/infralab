@@ -37,8 +37,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Upgrade notes
 
-- `lab_selfservice` requires a self-service release of 0.4 or later (policy schema 2). The first
-  update to a release of 0.5 cannot take the automatic backup, because the installed 0.4 has no
-  `backup` command: copy the registry by hand first (see the role README).
+- `lab_selfservice` requires a self-service release of 0.5 or later: the role installs the
+  backup and drift-audit timer units, which only a 0.5 release ships. To deploy a 0.4 release
+  (policy schema 2), set `lab_selfservice_backup_timer: false` and
+  `lab_selfservice_audit_timer: false`. The first update from 0.4 to a release of 0.5 cannot take
+  the automatic backup, because the installed 0.4 has no `backup` command: copy the registry by
+  hand first (see the role README).
+- On a host that runs libvirt in modular mode, the first `virt_node` run with
+  `virt_node_libvirt_mode: auto` stops and disables `libvirtd.service`, `libvirtd.socket`,
+  `libvirtd-ro.socket` and `libvirtd-admin.socket` (the monolithic units), and enables the
+  modular sockets in `virt_node_modular_sockets`. Both administrators must agree before the first
+  run on a production host.
 - Keep `firewalld_unmanaged_objects_clean: false` while self-service policy exists; see
   `roles/firewalld/README.md` for what a cleanup does when it is enabled.

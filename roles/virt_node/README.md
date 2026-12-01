@@ -4,6 +4,11 @@ Prepares a virtualization node: packages, libvirt daemons, clean guest shutdown,
 journal, and optionally the self-service pool filesystem and base images. Defaults change nothing
 on a running host beyond the actions listed here.
 
+In modular mode (detected with `auto`, or asked for) the role stops and disables the monolithic
+units `libvirtd.service`, `libvirtd.socket`, `libvirtd-ro.socket` and `libvirtd-admin.socket`, and
+enables and starts the sockets of `virt_node_modular_sockets`. The first run on a host where the
+monolithic units are still enabled therefore changes them, even with `auto`.
+
 ## Variables
 
 | Variable | Default | Meaning |
