@@ -2,6 +2,7 @@
 - name: Ensure init user is present
   ansible.builtin.user:
     name: "{{ item['name'] }}"
+    uid: "{{ item.uid | default(omit) }}"
     password: "{{ item['password_hash'] | default(omit) }}"
   loop: "{{ init_users }}"
 
@@ -19,12 +20,12 @@
     dest: "/etc/sudoers.d/init"
     owner: "root"
     group: "root"
-    mode: "0644"
-  loop: "{{ init_users }}"
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
 
 - name: Add users to their specified groups
   ansible.builtin.user:
     name: "{{ item.name }}"
-    groups: "{{ item.groups | join(',') }}"
-    append: yes
+    groups: "{{ item.groups | default([]) }}"
+    append: "{{ item.append_groups | default(true) }}"
   loop: "{{ init_users }}"

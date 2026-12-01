@@ -5,3 +5,22 @@ virt_node_packages:
   - virt-install
 virt_node_guests_parallel_shutdown: 10
 virt_node_guests_shutdown_timeout: 300
+# auto keeps the daemon mode the host runs now; modular or monolithic asks for one.
+virt_node_libvirt_mode: auto
+# A requested mode that differs from the running one is applied only when this is true.
+virt_node_libvirt_convert: false
+virt_node_modular_sockets:
+  - virtqemud.socket
+  - virtnetworkd.socket
+  - virtnodedevd.socket
+  - virtnwfilterd.socket
+  - virtstoraged.socket
+  - virtsecretd.socket
+  - virtinterfaced.socket
+  - virtproxyd.socket
+  - virtlogd.socket
+  - virtlockd.socket
+# Either {device: /dev/disk/by-id/...} or {file: {path: /var/lib/..., size_gib: 20}} (test hosts only).
+virt_node_selfservice_pool: {}
+# List of {dest: /abs/path.qcow2, src: https://... or /abs/path, sha256: <64 hex>}.
+virt_node_images: []

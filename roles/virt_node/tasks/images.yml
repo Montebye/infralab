@@ -1,0 +1,103 @@
+---
+- name: Check the image definitions
+  ansible.builtin.assert:
+    that:
+      - item.dest is match('^/')
+      - item.src is match('^(https?://|/)')
+      - item.sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      virt_node_images entries need an absolute dest, an http(s) URL or absolute path as src and
+      a lowercase 64-digit sha256; entry for dest {{ item.dest | default('<missing>') }} does not.
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest | default('<missing>') }}"
+
+- name: Download base images
+  ansible.builtin.get_url:
+    url: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: item.src is match('^https?://')
+
+- name: Hash local base image sources
+  ansible.builtin.stat:
+    path: "{{ item.src }}"
+    checksum_algorithm: sha256
+  register: virt_node_source_stat
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.src }}"
+  when: item.src is not match('^https?://')
+
+- name: Verify local base image sources before they reach their destination
+  ansible.builtin.assert:
+    that: item.stat.exists and item.stat.checksum == item.item.sha256
+    fail_msg: >-
+      Source image {{ item.item.src }} is absent or does not have sha256 {{ item.item.sha256 }};
+      nothing was copied to {{ item.item.dest }}.
+  loop: "{{ virt_node_source_stat.results }}"
+  loop_control:
+    label: "{{ item.item.src }}"
+  when: item.skipped is not defined
+
+- name: Copy local base images
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: item.src is not match('^https?://')
+
+- name: Hash the base images
+  ansible.builtin.stat:
+    path: "{{ item.dest }}"
+    checksum_algorithm: sha256
+  register: virt_node_image_stat
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: not ansible_check_mode
+
+- name: Verify the base image checksums
+  ansible.builtin.assert:
+    that: item.stat.checksum == item.item.sha256
+    fail_msg: >-
+      Image {{ item.item.dest }} has sha256 {{ item.stat.checksum | default('<absent>') }},
+      expected {{ item.item.sha256 }}.
+  loop: "{{ virt_node_image_stat.results }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+  when: not ansible_check_mode
+
+- name: Read base image metadata
+  ansible.builtin.command:
+    argv: [qemu-img, info, --output=json, "{{ item.dest }}"]
+  register: virt_node_image_info
+  changed_when: false
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: not ansible_check_mode
+
+- name: Verify base images are standalone qcow2
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | from_json).format == 'qcow2'
+      - (item.stdout | from_json)['backing-filename'] is not defined
+    fail_msg: >-
+      Image {{ item.item.dest }} must be qcow2 without a backing file.
+  loop: "{{ virt_node_image_info.results }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+  when: not ansible_check_mode

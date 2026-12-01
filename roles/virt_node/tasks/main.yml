@@ -1,8 +1,21 @@
 ---
-- ansible.builtin.import_tasks: packages.yml
-- ansible.builtin.import_tasks: libvirt.yml
-- ansible.builtin.import_tasks: guests.yml
+- name: Install virtualization packages
+  ansible.builtin.import_tasks: packages.yml
+- name: Select and run the libvirt daemons
+  ansible.builtin.import_tasks: libvirt.yml
+- name: Configure clean guest shutdown
+  ansible.builtin.import_tasks: guests.yml
   tags: virt_node.guests
-- ansible.builtin.import_tasks: sysctl.yml
-- ansible.builtin.import_tasks: journald.yml
+- name: Configure the self-service pool filesystem
+  ansible.builtin.import_tasks: pool.yml
+  when: virt_node_selfservice_pool | length > 0
+  tags: virt_node.pool
+- name: Configure kernel networking parameters
+  ansible.builtin.import_tasks: sysctl.yml
+- name: Keep the journal across reboots
+  ansible.builtin.import_tasks: journald.yml
   tags: virt_node.journald
+- name: Fetch base images
+  ansible.builtin.import_tasks: images.yml
+  when: virt_node_images | length > 0
+  tags: virt_node.images

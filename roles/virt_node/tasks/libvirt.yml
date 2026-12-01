@@ -1,6 +1,99 @@
 ---
+- name: Probe the state of the libvirt daemon units
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - virtqemud.socket
+      - virtqemud.service
+      - libvirtd.socket
+      - libvirtd.service
+  register: virt_node_probe
+  # is-active exits 3 when any unit is inactive; only a missing answer is a failure.
+  failed_when: virt_node_probe.stdout_lines | length != 4
+  changed_when: false
+  check_mode: false
+
+- name: Work out the running and the effective libvirt mode
+  ansible.builtin.set_fact:
+    virt_node_modular_active: "{{ 'active' in virt_node_probe.stdout_lines[0:2] }}"
+    virt_node_monolithic_active: "{{ 'active' in virt_node_probe.stdout_lines[2:4] }}"
+
+- name: Record the running libvirt mode
+  ansible.builtin.set_fact:
+    virt_node_detected_mode: >-
+      {{ 'ambiguous' if (virt_node_modular_active and virt_node_monolithic_active)
+      else 'modular' if virt_node_modular_active
+      else 'monolithic' if virt_node_monolithic_active
+      else 'none' }}
+
+- name: Refuse to guess the libvirt mode
+  ansible.builtin.fail:
+    msg: >-
+      virt_node_libvirt_mode is auto but the running libvirt mode is
+      {{ virt_node_detected_mode }} (modular units active: {{ virt_node_modular_active }},
+      monolithic units active: {{ virt_node_monolithic_active }}). Set virt_node_libvirt_mode to
+      modular or monolithic and virt_node_libvirt_convert to true to choose one explicitly.
+  when: virt_node_libvirt_mode == 'auto' and virt_node_detected_mode in ['ambiguous', 'none']
+
+- name: Refuse an unrequested libvirt mode conversion
+  ansible.builtin.fail:
+    msg: >-
+      virt_node_libvirt_mode is {{ virt_node_libvirt_mode }} but the running libvirt mode is
+      {{ virt_node_detected_mode }}. Set virt_node_libvirt_convert to true to convert the host.
+  when:
+    - virt_node_libvirt_mode in ['modular', 'monolithic']
+    - virt_node_detected_mode not in ['none', virt_node_libvirt_mode]
+    - not virt_node_libvirt_convert
+
+- name: Fix the libvirt mode to apply
+  ansible.builtin.set_fact:
+    virt_node_effective_mode: "{{ virt_node_detected_mode if virt_node_libvirt_mode == 'auto' else virt_node_libvirt_mode }}"
+
+- name: Stop and disable the monolithic libvirt units in modular mode
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - libvirtd.socket
+    - libvirtd-ro.socket
+    - libvirtd-admin.socket
+    - libvirtd.service
+  when: virt_node_effective_mode == 'modular'
+
+- name: Enable and start the modular libvirt sockets
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: "{{ virt_node_modular_sockets }}"
+  when: virt_node_effective_mode == 'modular'
+
+- name: Stop and disable the modular libvirt daemons in monolithic mode
+  ansible.builtin.systemd_service:
+    name: "{{ item.0 }}{{ item.1 }}"
+    state: stopped
+    enabled: false
+  loop: "{{ virt_node_modular_daemons | product(['.socket', '-ro.socket', '-admin.socket', '.service']) | list }}"
+  vars:
+    # virtlogd and virtlockd stay: libvirtd uses them too.
+    virt_node_modular_daemons:
+      - virtqemud
+      - virtnetworkd
+      - virtnodedevd
+      - virtnwfilterd
+      - virtstoraged
+      - virtsecretd
+      - virtinterfaced
+      - virtproxyd
+  loop_control:
+    label: "{{ item.0 }}{{ item.1 }}"
+  when: virt_node_effective_mode == 'monolithic'
+
 - name: Ensure service libvirtd is enabled and started
   ansible.builtin.systemd_service:
     name: libvirtd
     state: started
     enabled: true
+  when: virt_node_effective_mode == 'monolithic'

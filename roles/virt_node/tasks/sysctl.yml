@@ -1,5 +1,5 @@
 ---
-- name:  Set ip forwarding on in /proc and in the sysctl file and reload if necessary
+- name: Set ip forwarding on in /proc and in the sysctl file and reload if necessary
   ansible.posix.sysctl:
     name: net.ipv4.ip_forward
     value: '1'
@@ -7,4 +7,3 @@
     sysctl_file: /etc/sysctl.d/virt.conf
     state: present
     reload: true
-

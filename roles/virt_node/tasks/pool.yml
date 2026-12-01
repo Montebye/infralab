@@ -1,0 +1,72 @@
+---
+- name: Check the self-service pool definition
+  ansible.builtin.assert:
+    that:
+      - (virt_node_selfservice_pool.keys() | list | sort) in [['device'], ['file']]
+      - virt_node_selfservice_pool.device is not defined or virt_node_selfservice_pool.device is match('^/')
+      - virt_node_selfservice_pool.file is not defined or
+        (virt_node_selfservice_pool.file.path is match('^/') and virt_node_selfservice_pool.file.size_gib | int > 0)
+    fail_msg: >-
+      virt_node_selfservice_pool needs exactly one of device (absolute path) or
+      file (absolute path and positive size_gib); got keys
+      {{ virt_node_selfservice_pool.keys() | list | sort }}.
+
+- name: Look at the pool device
+  ansible.builtin.stat:
+    path: "{{ virt_node_selfservice_pool.device }}"
+  register: virt_node_pool_device
+  when: virt_node_selfservice_pool.device is defined
+
+- name: Check that the pool device is a block device
+  ansible.builtin.assert:
+    that: virt_node_pool_device.stat.exists and virt_node_pool_device.stat.isblk
+    fail_msg: >-
+      virt_node_selfservice_pool.device {{ virt_node_selfservice_pool.device }} is not an
+      existing block device.
+  when: virt_node_selfservice_pool.device is defined
+
+- name: Create the pool backing file
+  ansible.builtin.command:
+    argv:
+      - fallocate
+      - --length
+      - "{{ virt_node_selfservice_pool.file.size_gib | int }}G"
+      - "{{ virt_node_selfservice_pool.file.path }}"
+    creates: "{{ virt_node_selfservice_pool.file.path }}"
+  when: virt_node_selfservice_pool.file is defined
+
+- name: Ensure the pool mount point exists
+  ansible.builtin.file:
+    path: /var/lib/libvirt/images/selfservice
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+
+- name: Create the pool filesystem only on a device that has none
+  community.general.filesystem:
+    fstype: xfs
+    dev: "{{ virt_node_selfservice_pool.device | default(virt_node_selfservice_pool.file.path) }}"
+    force: false
+
+- name: Mount the pool filesystem
+  ansible.posix.mount:
+    path: /var/lib/libvirt/images/selfservice
+    src: "{{ virt_node_selfservice_pool.device | default(virt_node_selfservice_pool.file.path) }}"
+    fstype: xfs
+    opts: "{{ 'loop' if virt_node_selfservice_pool.file is defined else 'defaults' }}"
+    state: mounted
+
+- name: Ensure the mounted pool root is owned by root with mode 0711
+  ansible.builtin.file:
+    path: /var/lib/libvirt/images/selfservice
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+
+- name: Restore the SELinux context of the pool mount point
+  ansible.builtin.command:
+    argv: [restorecon, -v, /var/lib/libvirt/images/selfservice]
+  register: virt_node_restorecon
+  changed_when: virt_node_restorecon.stdout | length > 0
