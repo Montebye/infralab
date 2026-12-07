@@ -1,22 +1,24 @@
 ---
+# The loops below run over names only: under -v a result carries its loop item, and a user
+# entry holds password_hash.
 - name: Ensure init user is present
+  vars:
+    init_user: "{{ init_users | selectattr('name', 'equalto', item) | first }}"
   ansible.builtin.user:
-    name: "{{ item['name'] }}"
-    uid: "{{ item.uid | default(omit) }}"
-    password: "{{ item['password_hash'] | default(omit) }}"
-  loop: "{{ init_users }}"
-  loop_control:
-    label: "{{ item['name'] }}"
+    name: "{{ item }}"
+    uid: "{{ init_user['uid'] | default(omit) }}"
+    password: "{{ init_user['password_hash'] | default(omit) }}"
+  loop: "{{ init_users | map(attribute='name') | list }}"
 
 - name: Deploy authorized key for init user
+  vars:
+    init_user: "{{ init_users | selectattr('name', 'equalto', item) | first }}"
   ansible.posix.authorized_key:
-    user: "{{ item['name'] }}"
+    user: "{{ item }}"
     state: present
-    key: "{{ item['key'] }}"
-  when: item['key'] is defined
-  loop: "{{ init_users }}"
-  loop_control:
-    label: "{{ item['name'] }}"
+    key: "{{ init_user['key'] }}"
+  when: init_user['key'] is defined
+  loop: "{{ init_users | map(attribute='name') | list }}"
 
 # /etc/sudoers.d/init is rewritten from init_users as a whole: an account listed there without a
 # NOPASSWD rule loses passwordless sudo, which locks out the account Ansible connects as.
@@ -46,10 +48,10 @@
     validate: /usr/sbin/visudo -cf %s
 
 - name: Add users to their specified groups
+  vars:
+    init_user: "{{ init_users | selectattr('name', 'equalto', item) | first }}"
   ansible.builtin.user:
-    name: "{{ item.name }}"
-    groups: "{{ item.groups | default([]) }}"
-    append: "{{ item.append_groups | default(true) }}"
-  loop: "{{ init_users }}"
-  loop_control:
-    label: "{{ item.name }}"
+    name: "{{ item }}"
+    groups: "{{ init_user['groups'] | default([]) }}"
+    append: "{{ init_user['append_groups'] | default(true) }}"
+  loop: "{{ init_users | map(attribute='name') | list }}"

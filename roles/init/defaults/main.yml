@@ -1,5 +1,7 @@
 ---
 init_timezone: UTC
+# The host's name; an inventory alias that is not a valid hostname must set it.
+init_hostname: "{{ inventory_hostname }}"
 init_users: 
   - name: "admin"
     key: "Some public key"
