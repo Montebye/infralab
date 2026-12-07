@@ -6,6 +6,9 @@ init_users:
     sudoers_rule: "ALL=(ALL) ALL"
     #password_hash: "Some hash value"
 
+# Allow init_users to give the account Ansible connects as a sudo rule without NOPASSWD.
+init_allow_password_sudo_for_connecting_user: false
+
 init_packages_update: False
 init_kernel_update: False
 init_packages_default:

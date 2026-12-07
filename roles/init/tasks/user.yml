@@ -5,6 +5,8 @@
     uid: "{{ item.uid | default(omit) }}"
     password: "{{ item['password_hash'] | default(omit) }}"
   loop: "{{ init_users }}"
+  loop_control:
+    label: "{{ item['name'] }}"
 
 - name: Deploy authorized key for init user
   ansible.posix.authorized_key:
@@ -13,6 +15,26 @@
     key: "{{ item['key'] }}"
   when: item['key'] is defined
   loop: "{{ init_users }}"
+  loop_control:
+    label: "{{ item['name'] }}"
+
+# /etc/sudoers.d/init is rewritten from init_users as a whole: an account listed there without a
+# NOPASSWD rule loses passwordless sudo, which locks out the account Ansible connects as.
+- name: Refuse a sudoers file that takes passwordless sudo away from the connecting account
+  vars:
+    init_connecting_user: "{{ ansible_facts['env']['SUDO_USER'] | default('') }}"
+    init_connecting_rules: "{{ init_users | selectattr('name', 'equalto', init_connecting_user) | map(attribute='sudoers_rule', default='') | list }}"
+  ansible.builtin.assert:
+    that: >-
+      init_allow_password_sudo_for_connecting_user | bool
+      or init_connecting_rules | length == 0
+      or 'NOPASSWD' in init_connecting_rules | first
+    fail_msg: >-
+      init_users lists the connecting account {{ init_connecting_user }} with sudoers_rule
+      '{{ init_connecting_rules | first | default('') }}' without NOPASSWD; deploying /etc/sudoers.d/init would
+      remove its passwordless sudo. Add NOPASSWD to its rule, or set
+      init_allow_password_sudo_for_connecting_user: true and run with --ask-become-pass.
+    quiet: true
 
 - name: Deploy sudoers file for init user
   ansible.builtin.template:
@@ -29,3 +51,5 @@
     groups: "{{ item.groups | default([]) }}"
     append: "{{ item.append_groups | default(true) }}"
   loop: "{{ init_users }}"
+  loop_control:
+    label: "{{ item.name }}"
