@@ -38,7 +38,6 @@
   ansible.builtin.user:
     name: "{{ item }}"
     uid: "{{ init_user['uid'] | default(omit) }}"
-    password: "{{ init_user['password_hash'] | default(omit) }}"
   loop: "{{ init_users | map(attribute='name') | list }}"
 
 - name: Deploy authorized key for init user
@@ -77,6 +76,17 @@
     group: "root"
     mode: "0440"
     validate: /usr/sbin/visudo -cf %s
+
+# Passwords change only after the sudoers rules are in place: the first run on a fresh host
+# authenticates sudo with the installer's password, and a new password for the connecting account
+# before its NOPASSWD rule exists makes every later sudo of the run fail.
+- name: Set the password of init user
+  vars:
+    init_user: "{{ init_users | selectattr('name', 'equalto', item) | first }}"
+  ansible.builtin.user:
+    name: "{{ item }}"
+    password: "{{ init_user['password_hash'] | default(omit) }}"
+  loop: "{{ init_users | map(attribute='name') | list }}"
 
 - name: Add users to their specified groups
   vars:

@@ -69,6 +69,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Role `init`: refuses to change the UID of an account that already exists.
 - Role `init`: `init_users` defaults to an empty list (no placeholder `admin` account), and an empty
   list is refused before any change.
+- Role `init`: passwords from `init_users` are set after the sudoers file, so the first run on a fresh
+  host keeps the installer's password for sudo until the `NOPASSWD` rule is in place.
 - Role `virt_node`: a pool `device` must lie under `/dev/mapper/`, `/dev/disk/by-id/` or
   `/dev/disk/by-uuid/` and must not be mounted elsewhere.
 - Role `firewalld`: a service listed in both `firewalld_services` and `firewalld_services_absent` is
