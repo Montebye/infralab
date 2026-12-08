@@ -1,0 +1,25 @@
+---
+# The switch is off. When this role set up fapolicyd before (its rules or trust file exist), it
+# stops and disables fapolicyd first, so participants are not left with a frozen trust list, then
+# removes its two files. The package, fapolicyd.conf and the removed package rules stay as they
+# are. When neither file exists (the role never managed fapolicyd), nothing is changed.
+- name: Look for the fapolicyd rules and trust file of this role
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - /etc/fapolicyd/rules.d/50-infralab-selfservice.rules
+    - /etc/fapolicyd/trust.d/infralab-selfservice
+  register: _lab_fapolicyd_left
+
+- name: Stop and disable fapolicyd, which this role set up
+  ansible.builtin.systemd_service:
+    name: fapolicyd
+    enabled: false
+    state: stopped
+  when: _lab_fapolicyd_left.results | selectattr('stat.exists') | list | length > 0
+
+- name: Remove the fapolicyd rules and trust file of this role
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop: "{{ _lab_fapolicyd_left.results | selectattr('stat.exists') | map(attribute='item') | list }}"

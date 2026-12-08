@@ -3,9 +3,10 @@
 Administrative deployment role for Rocky Linux 9 with SELinux enforcing. It installs an
 administrator-supplied self-service release of release format 2 through the installer that the
 release itself carries (installer contract 2), then configures the host around it. The role holds
-no payload file names, versions or launchers, except the release version read of step 3:
-everything installed below `/opt`, `/usr/local` and `/usr/share/polkit-1/actions` comes from the
-archive.
+no payload file names, versions or launchers, except the release version read of step 3 and the
+public client paths the fapolicyd tasks name (`/usr/local/bin/labctl` and the `/opt/infralab-labctl/`
+and `/usr/local/bin/` prefixes they select from the installed manifest): everything installed below
+`/opt`, `/usr/local` and `/usr/share/polkit-1/actions` comes from the archive.
 
 ## Inputs
 
@@ -49,7 +50,7 @@ archive.
 - Flags (`defaults/main.yml`): `lab_selfservice_install` defaults to `true`; activation and
   management default to `false`: `lab_selfservice_enabled`, `lab_selfservice_manage_enforcement`,
   `lab_selfservice_manage_network_guard`, `lab_selfservice_manage_accounts`,
-  `lab_selfservice_disk_budget_confirmed`,
+  `lab_selfservice_manage_fapolicyd`, `lab_selfservice_disk_budget_confirmed`,
   `lab_selfservice_management_protection_confirmed`, `lab_selfservice_access_audit_confirmed`.
   Each must be a real boolean: the first task refuses a string, number or null before anything
   else, so pass `-e '{"lab_selfservice_enabled": false}'` or a vars file, not `-e name=false`.
@@ -69,9 +70,59 @@ archive.
   privileged group stops the run instead of losing its groups. Each user gets shell `/bin/bash`, a home directory and, with
   `append: false`, exactly the group `lab-selfservice` when `enabled` and no supplementary group
   otherwise, so disabling a user in the policy removes it from the group on the next run.
+- `lab_selfservice_manage_fapolicyd` (default `false`; `tasks/fapolicyd.yml`): when `true`,
+  members of `lab-selfservice` cannot run their own files (`./x`, `ld.so ./x`, untrusted shared
+  libraries) and cannot hand script files of the recognised language types to an interpreter
+  (`python3 x.py`, `bash x.sh`, `perl x.pl`). This raises the bar; it is not a boundary: arbitrary
+  code stays reachable through trusted interpreters, and the boundary remains the executor's
+  checks (`docs/security.md` of the service, invariants 1-11). The role installs the `fapolicyd`
+  package, sets `permissive = 0` and `trust = rpmdb,file` in `fapolicyd.conf`, removes the
+  package's default rules (they deny untrusted programs to every account, Ansible's modules
+  included) except `10-languages.rules`, and writes `rules.d/50-infralab-selfservice.rules`: every
+  deny names the group's GID (supplementary membership counts), the last rule allows everything
+  else. Only processes that hold the group are restricted: root, administrators, libvirt and QEMU
+  and the executor behind `pkexec` are not. Ansible tasks that run as a participant
+  (`become_user`, the key tasks below) are restricted too, so they run pipelined
+  (`ansible_pipelining: true`): the module reaches the interpreter on stdin instead of as a file
+  the participant's interpreter would be refused. The rules are parsed together with
+  `10-languages.rules` before they are installed, and `fagenrules` keeps the previous
+  `compiled.rules` when the merged set fails. The trust file `trust.d/infralab-selfservice` lists
+  the public client of the installed release (`/opt/infralab-labctl/**`, `/usr/local/bin/*` from
+  the manifest, measured on the host) and is rewritten on every run, so an upgrade replaces it. A
+  changed configuration, rule set or trust file reloads fapolicyd with SIGHUP (fapolicyd 2.0:
+  configuration, rules and trust database are reloaded without dropping its fanotify marks, so
+  there is no window without enforcement); the run then waits up to 60 seconds until
+  `fapolicyd-cli --check-status` reports a new config, ruleset and trust database generation. A
+  reload that a failed or interrupted run did not finish is kept as the root-only marker
+  `/var/lib/infralab-selfservice/fapolicyd-reload-pending` (0600): it is written as soon as the
+  configuration, rules or trust file changed, removed only after the generations check passed, and
+  the next run reloads while it exists even when nothing changed. A
+  daemon that was not running is started fresh, loads everything and is not reloaded (a running one that only gets enabled is). The run refuses a group with GID 0 or one that
+  holds the connecting account, a `fapolicyd.rules` file and any rule file that is neither the
+  package's nor the role's. Last, `nobody` holding the group as a supplementary group must run
+  `labctl --help` and must be refused (EPERM) `ld.so /usr/bin/true`, a shell script and a Python
+  script, each probe under `timeout` and a task timeout; the probe scripts are removed. Denials are
+  logged by fapolicyd (`journalctl -u fapolicyd`). Skipped in `--check`.
+  - Not closed: code given to an interpreter on its command line or stdin (`python3 -c`,
+    `bash -c`, `bash < file`); text without a shebang that fapolicyd types as `text/plain`
+    (`bash file`); native code that a trusted interpreter writes to memory and executes
+    (`memfd_create` and `execve` of `/proc/self/fd/N` from `python3 -c`; the memfd mount is not
+    watched); input types outside `%languages`, such as a zip archive (`python3 app.zip`,
+    typed `application/zip` or `application/octet-stream`). Denying zip archives to participants
+    is not possible: the pipelined key tasks run Ansible's module payload as a zip file in the
+    participant's temporary directory (proved on the test stand); a ftype deny would also miss
+    zips the type detection calls `application/octet-stream`. Files in a tmpfs mounted inside a
+    user and mount namespace (`unshare -Urm`) are not watched by fapolicyd and are not `noexec`;
+    `init_hardening_disable_user_namespaces: true` (role `init`) closes this.
+  - fapolicyd fails open: `systemctl stop fapolicyd` lifts the restriction at once, and the next
+    run with the switch on starts it again; `permissive = 1` only logs until the next run. With
+    the switch `false` and this role's rules or trust file present (it managed fapolicyd before),
+    the run stops and disables fapolicyd and removes those two files; the package, its
+    configuration and the removed package rules stay as they are (put rules in `rules.d` before
+    starting fapolicyd again). Without them it changes nothing.
 - `lab_selfservice_account_keys` (default `{}`): map of policy username to a list of SSH public
   key lines. The role creates `~/.ssh` (0700) and adds each line to `~/.ssh/authorized_keys`
-  (0600) with `lineinfile`, both as the account itself (`become_user`), never as root, because the
+  (0600) with `lineinfile`, both as the account itself (`become_user`, pipelined), never as root, because the
   account controls its home; other keys in the file stay. Removing a key from the map does not
   remove it from the host. In check mode the home directories do not exist yet, so keys are skipped.
 
@@ -204,7 +255,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    participant slice drop-ins (`CPUQuota`, `MemoryMax`, `MemorySwapMax=0`, `TasksMax`) and the
    KVM udev rule and restricts `/dev/kvm`.
 9. Runs `lab-selfservice-admin check --wait 300`, then `verify-install` (the installed trees must
-   equal the manifest exactly), then, for activation, `audit --deployment`.
+   equal the manifest exactly), then, with `lab_selfservice_manage_fapolicyd`, the fapolicyd
+   restriction of participants (see Inputs), then, for activation, `audit --deployment`.
 10. With `lab_selfservice_manage_network_guard`, runs `lab-selfservice-admin network apply`: it
     defines or updates the base filter `infralab-selfservice` and one owner filter
     `infralab-selfservice-u<uid>` per policy user, keeping their UUIDs, removes the owner filter
@@ -222,6 +274,7 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
   action or systemd units: the bundled installer does.
 - It does not create accounts, bridges or storage or format anything. It migrates the registry
   only through `lab-selfservice-admin migrate` (step 7).
+- It installs no package except `fapolicyd`, and that only with `lab_selfservice_manage_fapolicyd`.
 - It does not change sudoers, the firewalld configuration or any libvirt object other than the
   self-service network filters (the base filter and the owner filters).
 

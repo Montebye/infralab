@@ -3,6 +3,16 @@
 # entry holds password_hash.
 # usermod -u on an account without running processes re-owns its home and leaves files elsewhere with
 # the old UID, so an existing account is never renumbered.
+- name: Refuse an empty account list
+  ansible.builtin.assert:
+    that:
+      - init_users | length > 0
+    fail_msg: >-
+      init_users is empty for {{ inventory_hostname }}: give this host its accounts in its
+      group_vars. The role rewrites /etc/sudoers.d/init from this list as a whole, so an empty
+      list would remove every sudo rule it manages.
+    quiet: true
+
 - name: Read the existing accounts
   ansible.builtin.getent:
     database: passwd

@@ -1,0 +1,361 @@
+---
+# Participants cannot run their own files and cannot hand script files of the recognised language
+# types to an interpreter (fapolicyd): trusted are programs from RPM packages and the public client
+# of the installed release. Every deny names the GID of lab-selfservice, so only processes that
+# hold that group are restricted: root, administrators, libvirt and QEMU and the executor behind
+# pkexec are not. Ansible tasks that run as a participant (become_user) are restricted, so they
+# are pipelined (tasks/accounts.yml). Code given to an interpreter on its command line or stdin,
+# from memory or from an archive is not covered (README). fapolicyd fails open: while it is
+# stopped, every access is allowed. A reload a run did not finish is kept as a marker and sent by
+# the next run.
+
+- name: Read the participant group for the fapolicyd rules
+  ansible.builtin.getent:
+    database: group
+    key: lab-selfservice
+  register: _lab_fapolicyd_group
+
+- name: Read the account Ansible connects as
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_facts['env']['SUDO_USER'] | default(ansible_facts['user_id']) }}"
+  register: _lab_fapolicyd_connecting
+
+- name: Name the participant GID
+  ansible.builtin.set_fact:
+    _lab_fapolicyd_gid: "{{ _lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice'][1] }}"
+
+# The rules deny by group; a group that root or the connecting account belongs to would stop the
+# administrators and this play.
+- name: Refuse a participant group that would restrict root or the connecting account
+  vars:
+    _lab_fapolicyd_user: "{{ _lab_fapolicyd_connecting.ansible_facts.getent_passwd | first }}"
+    _lab_fapolicyd_members: >-
+      {{ _lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice'][2].split(',') | reject('equalto', '') | list }}
+  ansible.builtin.assert:
+    that:
+      - _lab_fapolicyd_gid is match('^[1-9][0-9]*$')
+      - _lab_fapolicyd_user not in _lab_fapolicyd_members
+      - _lab_fapolicyd_connecting.ansible_facts.getent_passwd[_lab_fapolicyd_user][2] != _lab_fapolicyd_gid
+    fail_msg: >-
+      fapolicyd refused: lab-selfservice has GID '{{ _lab_fapolicyd_gid }}' and members
+      {{ _lab_fapolicyd_members }}; the account Ansible connects as ('{{ _lab_fapolicyd_user }}')
+      would be restricted with the participants. The group must have a GID above 0 and must not
+      contain the connecting account, as a member or as its primary group.
+    quiet: true
+
+- name: Install fapolicyd
+  ansible.builtin.dnf:
+    name: fapolicyd
+    state: present
+
+# permissive = 1 only logs; the role puts enforcement back on every run. The file trust source
+# carries trust.d/infralab-selfservice.
+- name: Enforce fapolicyd decisions and keep the trust files as a trust source
+  ansible.builtin.lineinfile:
+    path: /etc/fapolicyd/fapolicyd.conf
+    regexp: '^\s*{{ item.key }}\s*='
+    line: '{{ item.key }} = {{ item.value }}'
+  loop:
+    - {key: permissive, value: '0'}
+    - {key: trust, value: 'rpmdb,file'}
+  loop_control:
+    label: '{{ item.key }}'
+  register: _lab_fapolicyd_conf
+
+# A reload that a failed or interrupted run did not send is kept as this marker (root, 0600, in
+# the state directory the installer made). It is written as soon as something the daemon reads
+# has changed, before any later task can fail, and removed only after the reload check passed.
+- name: Mark a fapolicyd reload pending after a configuration change  # noqa: no-handler
+  ansible.builtin.file:
+    path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
+    state: touch
+    owner: root
+    group: root
+    mode: '0600'
+  when: _lab_fapolicyd_conf is changed
+
+- name: Check the fapolicyd configuration
+  ansible.builtin.command:
+    argv: [/usr/sbin/fapolicyd-cli, --check-config]
+  changed_when: false
+
+- name: Look for the deprecated single fapolicyd rules file
+  ansible.builtin.stat:
+    path: /etc/fapolicyd/fapolicyd.rules
+  register: _lab_fapolicyd_legacy
+
+- name: Read the names of the package's default rule files
+  ansible.builtin.slurp:
+    src: /usr/share/fapolicyd/default-ruleset.known-libs
+  register: _lab_fapolicyd_defaults
+
+- name: List the fapolicyd rule files
+  ansible.builtin.find:
+    paths: /etc/fapolicyd/rules.d
+    patterns: '*.rules'
+    file_type: any
+    hidden: true
+  register: _lab_fapolicyd_rule_files
+
+# The package's defaults deny untrusted programs to every account, Ansible's modules included. Any
+# other rule file is an administrator's: the role does not delete it and does not run beside it.
+- name: Refuse fapolicyd rules the role does not know
+  vars:
+    _lab_fapolicyd_present: "{{ _lab_fapolicyd_rule_files.files | map(attribute='path') | map('basename') | list }}"
+    _lab_fapolicyd_unknown: >-
+      {{ _lab_fapolicyd_present | difference((_lab_fapolicyd_defaults.content | b64decode).split()
+         + ['50-infralab-selfservice.rules']) }}
+  ansible.builtin.assert:
+    that:
+      - not _lab_fapolicyd_legacy.stat.exists
+      - "'10-languages.rules' in _lab_fapolicyd_present"
+      - _lab_fapolicyd_unknown | length == 0
+    fail_msg: >-
+      fapolicyd refused: /etc/fapolicyd/fapolicyd.rules exists: {{ _lab_fapolicyd_legacy.stat.exists }};
+      10-languages.rules present: {{ '10-languages.rules' in _lab_fapolicyd_present }}; rule files
+      that are neither the package's defaults nor this role's: {{ _lab_fapolicyd_unknown }}. Remove
+      or merge them; the participant rules need the package's %languages set and no other rules.
+    quiet: true
+
+- name: Remove the package's default rules, which deny untrusted programs to every account
+  ansible.builtin.file:
+    path: '/etc/fapolicyd/rules.d/{{ item }}'
+    state: absent
+  loop: >-
+    {{ _lab_fapolicyd_rule_files.files | map(attribute='path') | map('basename')
+       | intersect((_lab_fapolicyd_defaults.content | b64decode).split())
+       | reject('equalto', '10-languages.rules') | list }}
+
+# The rules use %languages from 10-languages.rules, so the check parses both together.
+- name: Install the participant rules after the fapolicyd parser accepted them
+  ansible.builtin.template:
+    src: fapolicyd-participants.rules.j2
+    dest: /etc/fapolicyd/rules.d/50-infralab-selfservice.rules
+    owner: root
+    group: fapolicyd
+    mode: '0644'
+    validate: >-
+      /usr/bin/bash -c 'set -euo pipefail; candidate="$(mktemp)"; trap "rm -f -- $candidate" EXIT;
+      cat /etc/fapolicyd/rules.d/10-languages.rules "$1" > "$candidate";
+      /usr/sbin/fapolicyd-cli --check-rules "$candidate"' check %s
+
+# fagenrules checks the merged rule set again and keeps the previous compiled.rules when it fails.
+- name: Compile the fapolicyd rules
+  ansible.builtin.command:
+    argv: [/usr/sbin/fagenrules]
+  register: _lab_fapolicyd_compiled
+  changed_when: "'No change' not in _lab_fapolicyd_compiled.stdout"
+
+- name: Mark a fapolicyd reload pending after a rule change  # noqa: no-handler
+  ansible.builtin.file:
+    path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
+    state: touch
+    owner: root
+    group: root
+    mode: '0600'
+  when: _lab_fapolicyd_compiled is changed
+
+- name: Read the manifest of the installed release
+  ansible.builtin.slurp:
+    src: /opt/infralab-selfservice/release-manifest.json
+  register: _lab_fapolicyd_manifest
+
+- name: Select the public client files of the installed release
+  ansible.builtin.set_fact:
+    _lab_fapolicyd_client: >-
+      {{ (_lab_fapolicyd_manifest.content | b64decode | from_json).files | dict2items
+         | selectattr('key', 'match', '^/(opt/infralab-labctl|usr/local/bin)/') | list }}
+
+- name: Require the public client in the manifest
+  ansible.builtin.assert:
+    that:
+      - _lab_fapolicyd_client | selectattr('key', 'equalto', '/usr/local/bin/labctl') | list | length == 1
+      - _lab_fapolicyd_client | map(attribute='key') | reject('match', '^/[A-Za-z0-9._/-]+$') | list | length == 0
+    fail_msg: >-
+      The manifest of the installed release lists no /usr/local/bin/labctl or a client path with
+      characters a trust file cannot hold: {{ _lab_fapolicyd_client | map(attribute='key') | list }}
+    quiet: true
+
+- name: Measure the public client files
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop: "{{ _lab_fapolicyd_client | map(attribute='key') | sort }}"
+  register: _lab_fapolicyd_client_stat
+
+- name: Require the measured client files to be the ones of the manifest
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.checksum == (_lab_fapolicyd_client | items2dict)[item.item].sha256
+    fail_msg: '{{ item.item }} is not the regular file with the SHA256 the installed manifest names'
+    quiet: true
+  loop: '{{ _lab_fapolicyd_client_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+# Rewritten from the manifest on every run, so an upgrade drops the entries of removed files.
+- name: Trust the public client of the installed release
+  ansible.builtin.template:
+    src: fapolicyd-client.trust.j2
+    dest: /etc/fapolicyd/trust.d/infralab-selfservice
+    owner: root
+    group: root
+    mode: '0644'
+  register: _lab_fapolicyd_trust
+
+- name: Mark a fapolicyd reload pending after a trust change  # noqa: no-handler
+  ansible.builtin.file:
+    path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
+    state: touch
+    owner: root
+    group: root
+    mode: '0600'
+  when: _lab_fapolicyd_trust is changed
+
+- name: Look for a fapolicyd reload that this or an earlier run left pending
+  ansible.builtin.stat:
+    path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
+  register: _lab_fapolicyd_pending
+
+# Whether the daemon runs before the start task decides the reload: a daemon that was not active
+# is started fresh and loads everything, one that was active keeps the old rules until it gets
+# SIGHUP, also when the start task only changed `enabled`. is-active exits 0 (active) or 3.
+- name: Read whether fapolicyd is already running
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, is-active, fapolicyd]
+  register: _lab_fapolicyd_active
+  changed_when: false
+  failed_when: _lab_fapolicyd_active.rc not in [0, 3]
+
+- name: Enable and start fapolicyd
+  ansible.builtin.systemd_service:
+    name: fapolicyd
+    enabled: true
+    state: started
+  register: _lab_fapolicyd_service
+
+# SIGHUP makes fapolicyd 2.0 reload its configuration, rules and trust database and publish a
+# new generation of each, keeping its fanotify marks, so enforcement has no gap (a restart would
+# leave the host without one until the trust database is loaded). The reload is asynchronous: the
+# run waits for all three new generations. It is sent whenever the pending marker exists, also
+# when this run changed nothing: an earlier run may have failed before it reloaded. A first start
+# loads everything and needs no reload; the marker is removed after it too.
+- name: Reload fapolicyd after its configuration, rules or trust changed  # noqa: no-handler
+  when:
+    - _lab_fapolicyd_pending.stat.exists
+    - _lab_fapolicyd_active.rc == 0
+  vars:
+    _lab_fapolicyd_generation: '^(?:Config|Ruleset|Trust database) generation: ([0-9]+) '
+    _lab_fapolicyd_was: "{{ _lab_fapolicyd_before.stdout | regex_findall(_lab_fapolicyd_generation, multiline=True) | map('int') | list }}"
+  block:
+    - name: Read the fapolicyd generations before the reload
+      ansible.builtin.command:
+        argv: [/usr/sbin/fapolicyd-cli, --check-status]
+      register: _lab_fapolicyd_before
+      changed_when: false
+
+    - name: Require fapolicyd to report the generations a reload publishes
+      ansible.builtin.assert:
+        that: _lab_fapolicyd_was | length == 3
+        fail_msg: >-
+          fapolicyd-cli --check-status reports no config, ruleset and trust database generations
+          ({{ _lab_fapolicyd_was }}), so the run cannot tell when a reload has applied; the role
+          needs fapolicyd 2.0 or later.
+        quiet: true
+
+    - name: Send fapolicyd the reload signal
+      ansible.builtin.command:
+        argv: [/usr/bin/systemctl, kill, --signal=SIGHUP, --kill-whom=main, fapolicyd]
+      changed_when: true
+
+    - name: Wait until fapolicyd published the new configuration, rules and trust database
+      ansible.builtin.command:
+        argv: [/usr/sbin/fapolicyd-cli, --check-status]
+      vars:
+        _lab_fapolicyd_now: "{{ _lab_fapolicyd_after.stdout | regex_findall(_lab_fapolicyd_generation, multiline=True) | map('int') | list }}"
+      register: _lab_fapolicyd_after
+      changed_when: false
+      until: >-
+        _lab_fapolicyd_now | length == 3 and _lab_fapolicyd_now[0] > _lab_fapolicyd_was[0]
+        and _lab_fapolicyd_now[1] > _lab_fapolicyd_was[1] and _lab_fapolicyd_now[2] > _lab_fapolicyd_was[2]
+      retries: 30
+      delay: 2
+
+# Not in the block's always: a failed reload check leaves the marker for the next run.
+- name: Clear the pending fapolicyd reload marker after the reload check passed
+  ansible.builtin.file:
+    path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
+    state: absent
+
+# nobody holding the participant group as a supplementary group, as participants hold it, stands
+# in for a participant: the client must run, and ld.so, a shell script and a Python script must be
+# refused by fapolicyd (EPERM), not by file permissions (EACCES). timeout(1) ends a probe that
+# hangs; the task timeout ends the task if fapolicyd stalls every exec, timeout(1) included.
+- name: Create an untrusted Python probe script
+  ansible.builtin.tempfile:
+    state: file
+    suffix: .py
+  register: _lab_fapolicyd_probe_py
+  changed_when: false
+
+- name: Create an untrusted shell probe script
+  ansible.builtin.tempfile:
+    state: file
+    suffix: .sh
+  register: _lab_fapolicyd_probe_sh
+  changed_when: false
+
+- name: Check that fapolicyd restricts participants and trusts their client
+  block:
+    - name: Write the untrusted probe scripts readable to the probe account
+      ansible.builtin.copy:
+        content: '{{ item.content }}'
+        dest: '{{ item.path }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - {path: '{{ _lab_fapolicyd_probe_py.path }}', content: "#!/usr/bin/python3\nraise SystemExit(0)\n"}
+        - {path: '{{ _lab_fapolicyd_probe_sh.path }}', content: "#!/bin/bash\nexit 0\n"}
+      loop_control:
+        label: '{{ item.path }}'
+      changed_when: false
+
+    - name: Run the public client as a participant
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/bin/timeout', '--kill-after=5', '30', '/usr/bin/setpriv', '--reuid=65534',
+              '--regid=65534', '--groups=' ~ _lab_fapolicyd_gid, '/usr/local/bin/labctl', '--help'] }}
+      changed_when: false
+      timeout: 60
+
+    # x86_64 loader path: the hypervisor is an x86_64 KVM host.
+    - name: Require fapolicyd to refuse untrusted programs to a participant
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/bin/timeout', '--kill-after=5', '30', '/usr/bin/setpriv', '--reuid=65534',
+              '--regid=65534', '--groups=' ~ _lab_fapolicyd_gid] + item.argv }}
+      loop:
+        - {probe: ld.so, argv: [/lib64/ld-linux-x86-64.so.2, /usr/bin/true]}
+        - {probe: shell script, argv: [/usr/bin/bash, '{{ _lab_fapolicyd_probe_sh.path }}']}
+        - {probe: Python script, argv: [/usr/bin/python3, -I, '{{ _lab_fapolicyd_probe_py.path }}']}
+      loop_control:
+        label: '{{ item.probe }}'
+      register: _lab_fapolicyd_denied
+      changed_when: false
+      failed_when: >-
+        _lab_fapolicyd_denied.rc == 0 or 'Operation not permitted' not in _lab_fapolicyd_denied.stderr
+      timeout: 60
+  always:
+    - name: Remove the probe scripts
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ _lab_fapolicyd_probe_py.path }}'
+        - '{{ _lab_fapolicyd_probe_sh.path }}'
+      changed_when: false

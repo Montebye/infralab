@@ -17,6 +17,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `lab_selfservice_audit_timer`.
   - The backup directory `/var/backups/infralab-selfservice` (root, 0700). `/var/backups` is
     created only when it is absent; an existing one keeps its owner and mode.
+- Role `lab_selfservice`: `lab_selfservice_manage_fapolicyd` (default `false`) restricts members
+  of `lab-selfservice` with fapolicyd: they cannot run their own files or hand script files of the
+  recognised language types to an interpreter; every deny is scoped to the group's GID. The role
+  trusts the public client of the installed release, reloads fapolicyd on a change and checks the
+  restriction with probes on every run; with the switch off it removes its own rules and trust
+  file and stops fapolicyd. The participant key tasks run pipelined.
 - Role `virt_node`: libvirt daemon mode detection (`virt_node_libvirt_mode`, a different mode is
   applied only with `virt_node_libvirt_convert: true`), clean guest shutdown
   (`virt_node_guests_parallel_shutdown`, `virt_node_guests_shutdown_timeout`), a persistent
@@ -61,6 +67,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Role `virt_node`: with `auto` and no libvirt mode running (a fresh install), the mode whose
   units are enabled is taken when exactly one is.
 - Role `init`: refuses to change the UID of an account that already exists.
+- Role `init`: `init_users` defaults to an empty list (no placeholder `admin` account), and an empty
+  list is refused before any change.
 - Role `virt_node`: a pool `device` must lie under `/dev/mapper/`, `/dev/disk/by-id/` or
   `/dev/disk/by-uuid/` and must not be mounted elsewhere.
 - Role `firewalld`: a service listed in both `firewalld_services` and `firewalld_services_absent` is

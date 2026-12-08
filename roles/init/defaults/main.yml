@@ -2,11 +2,10 @@
 init_timezone: UTC
 # The host's name; an inventory alias that is not a valid hostname must set it.
 init_hostname: "{{ inventory_hostname }}"
-init_users: 
-  - name: "admin"
-    key: "Some public key"
-    sudoers_rule: "ALL=(ALL) ALL"
-    #password_hash: "Some hash value"
+# The accounts of the host: name, optional uid, key, password_hash, sudoers_rule, groups,
+# append_groups. Each host's inventory must give its own list: an empty list is refused, because
+# /etc/sudoers.d/init is rewritten from this list as a whole.
+init_users: []
 
 # Allow init_users to give the account Ansible connects as a sudo rule without NOPASSWD.
 init_allow_password_sudo_for_connecting_user: false

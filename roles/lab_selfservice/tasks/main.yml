@@ -18,6 +18,7 @@
     - lab_selfservice_manage_enforcement
     - lab_selfservice_manage_network_guard
     - lab_selfservice_manage_accounts
+    - lab_selfservice_manage_fapolicyd
     - lab_selfservice_backup_timer
     - lab_selfservice_audit_timer
 
@@ -63,6 +64,7 @@
       - lab_selfservice_install
       - lab_selfservice_manage_accounts
       - lab_selfservice_manage_enforcement
+      - lab_selfservice_manage_fapolicyd
       - lab_selfservice_manage_network_guard
       - lab_selfservice_management_protection_confirmed
       - lab_selfservice_policy
@@ -313,6 +315,15 @@
     argv: [/usr/local/sbin/lab-selfservice-admin, verify-install]
   changed_when: false
   when: lab_selfservice_install and not ansible_check_mode
+
+# After verify-install, so the trust list is built from the release the manifest describes.
+- name: Restrict participants to trusted programs with fapolicyd
+  ansible.builtin.include_tasks: fapolicyd.yml
+  when: lab_selfservice_install and lab_selfservice_manage_fapolicyd and not ansible_check_mode
+
+- name: Remove the fapolicyd restriction of this role when the switch is off
+  ansible.builtin.include_tasks: fapolicyd_off.yml
+  when: not lab_selfservice_manage_fapolicyd
 
 - name: Audit runtime and participant access before activation
   ansible.builtin.command:

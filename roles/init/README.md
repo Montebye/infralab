@@ -5,10 +5,14 @@ the hardening in `tasks/hardening.yml`.
 
 ## Users
 
+`init_users` has no default: every host's inventory gives its own list, and an empty list stops the
+role before any change. The role rewrites `/etc/sudoers.d/init` from this list as a whole, so the list of
+a host is the complete set of sudo rules it manages there.
+
 `init_users[].uid` is optional. When given, the role never changes the UID of an account that already
 exists: it stops with the account name, its current UID and the requested one. Renumber such an account
 by hand. Keep UIDs of hypervisor accounts in the hypervisor group's variables (control:
-`group_vars/virt_node/init.yml`), not in a group that reaches other hosts.
+`group_vars/virt_node/init_users.yml`), not in a group that reaches other hosts.
 
 ## sshd hardening and `MaxAuthTries 3`
 

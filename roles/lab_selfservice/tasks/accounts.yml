@@ -78,6 +78,9 @@
          map(attribute='value') | map(attribute='4'))) }}
   when: not ansible_check_mode
 
+# Pipelined: the module reaches the participant's interpreter on stdin. Without it the module
+# file is written to a temporary directory and opened by that interpreter, which fapolicyd
+# refuses to a participant (lab_selfservice_manage_fapolicyd).
 - name: Create the SSH directory of each account that has keys
   ansible.builtin.file:
     path: '{{ _lab_home_of[item.key] }}/.ssh'
@@ -85,6 +88,8 @@
     mode: '0700'
   become: true
   become_user: '{{ item.key }}'
+  vars:
+    ansible_pipelining: true
   loop: '{{ lab_selfservice_account_keys | dict2items }}'
   loop_control:
     label: '{{ item.key }}'
@@ -100,6 +105,8 @@
     state: present
   become: true
   become_user: '{{ item.0.key }}'
+  vars:
+    ansible_pipelining: true
   loop: '{{ lab_selfservice_account_keys | dict2items | subelements("value") }}'
   loop_control:
     label: '{{ item.0.key }}'
