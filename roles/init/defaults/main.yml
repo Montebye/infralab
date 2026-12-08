@@ -66,6 +66,18 @@ init_hardening_sysctl_settings:
   fs.suid_dumpable: 0
 # user.max_user_namespaces = 0; only after a stand run shows libvirt, QEMU and the executor work.
 init_hardening_disable_user_namespaces: false
+# Units that Rocky ships with PrivateUsers=yes and that fail at start while user namespaces are off.
+# Where one exists, a drop-in with PrivateUsers=no is installed (removed again when the switch above
+# or init_hardening is false).
+init_hardening_userns_units:
+  - irqbalance.service
+  - rdisc.service
+  - chrony-wait.service
+init_hardening_userns_dropin: |
+  # Managed by Ansible (role init). user.max_user_namespaces = 0 makes PrivateUsers=yes fail with
+  # 217/USER at every start of this unit.
+  [Service]
+  PrivateUsers=no
 
 # Kernel modules that are never loaded (install <module> /bin/false and blacklist).
 init_hardening_module_blacklist:

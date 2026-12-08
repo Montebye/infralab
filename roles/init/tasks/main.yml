@@ -20,6 +20,11 @@
 - import_tasks: bash_profile.yml
   tags: init.bash_profile
 
+- name: Remove the user namespace drop-ins unless they are wanted
+  ansible.builtin.import_tasks: userns.yml
+  when: not (init_hardening | bool and init_hardening_disable_user_namespaces | bool)
+  tags: init.hardening
+
 - name: Harden the host
   ansible.builtin.import_tasks: hardening.yml
   when: init_hardening | bool

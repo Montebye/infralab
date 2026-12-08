@@ -129,6 +129,43 @@
     quiet: true
   when: init_hardening_mount_home | bool
 
+# user.max_user_namespaces = 0 (below) breaks every unit that sets PrivateUsers=yes: it fails at the
+# next start with 217/USER. The drop-ins come first so that a unit is never started under the
+# sysctl without one.
+- name: Read the services of the host
+  ansible.builtin.service_facts:
+  when: init_hardening_disable_user_namespaces | bool
+
+- name: Run the listed units without a private user namespace
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/50-infralab-userns.conf"
+    content: "{{ init_hardening_userns_dropin }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: >-
+    {{ ansible_facts.services | dict2items | selectattr('key', 'in', init_hardening_userns_units)
+       | map(attribute='key') | list }}
+  register: init_hardening_userns_dropins
+  when: init_hardening_disable_user_namespaces | bool
+
+- name: Reload systemd after a drop-in changed  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - init_hardening_disable_user_namespaces | bool
+    - init_hardening_userns_dropins is changed
+
+# A unit that failed under an earlier run of the sysctl recovers here.
+- name: Start the enabled listed units
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop: >-
+    {{ ansible_facts.services | dict2items | selectattr('key', 'in', init_hardening_userns_units)
+       | selectattr('value.status', 'equalto', 'enabled') | map(attribute='key') | list }}
+  when: init_hardening_disable_user_namespaces | bool
+
 - name: Set the hardening kernel parameters
   ansible.posix.sysctl:
     name: "{{ item.key }}"

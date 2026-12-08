@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Role `init`: with `init_hardening_disable_user_namespaces` the units in `init_hardening_userns_units`
+  (`irqbalance`, `rdisc`, `chrony-wait`) get a `PrivateUsers=no` drop-in before the sysctl and are started again.
+  With the switch or `init_hardening` off the drop-ins are removed.
 - Role `lab_selfservice`: installs an administrator-supplied self-service release of format 2
   through the installer the release carries (installer contract 2), checks the policy before it
   installs it, and configures accounts, enforcement and the network filters around it. See

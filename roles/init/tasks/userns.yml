@@ -1,0 +1,14 @@
+---
+# Counterpart of the drop-ins in hardening.yml: with hardening or the namespace switch off, the
+# units get their own PrivateUsers setting back.
+- name: Remove the user namespace drop-ins
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d/50-infralab-userns.conf"
+    state: absent
+  loop: "{{ init_hardening_userns_units }}"
+  register: init_hardening_userns_removed
+
+- name: Reload systemd after a drop-in was removed  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: init_hardening_userns_removed is changed

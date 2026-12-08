@@ -28,3 +28,13 @@ off, but unattended runs fail. Therefore:
 - An administrator connects interactively with
   `ssh -o IdentitiesOnly=yes -i <private key> <user>@<host>`, or sets `IdentitiesOnly yes` and
   `IdentityFile <private key>` for the host in `~/.ssh/config`.
+
+## User namespaces (`init_hardening_disable_user_namespaces`)
+
+With the switch on the role sets `user.max_user_namespaces = 0`. Rocky ships `irqbalance.service`,
+`rdisc.service` and `chrony-wait.service` with `PrivateUsers=yes`, which then fails at start with
+`217/USER` and leaves the host `degraded`. `init_hardening_userns_units` lists those units: for each
+one that exists on the host the role installs `/etc/systemd/system/<unit>.d/50-infralab-userns.conf`
+(`PrivateUsers=no`) before the sysctl, reloads systemd after a change and starts the unit if it is
+enabled, so a unit that already failed recovers. With the switch or `init_hardening` off the role
+removes the drop-ins and reloads systemd.
