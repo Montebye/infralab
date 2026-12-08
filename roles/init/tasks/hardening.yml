@@ -136,6 +136,18 @@
   ansible.builtin.service_facts:
   when: init_hardening_disable_user_namespaces | bool
 
+- name: Create the drop-in directories of the listed units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: >-
+    {{ ansible_facts.services | dict2items | selectattr('key', 'in', init_hardening_userns_units)
+       | map(attribute='key') | list }}
+  when: init_hardening_disable_user_namespaces | bool
+
 - name: Run the listed units without a private user namespace
   ansible.builtin.copy:
     dest: "/etc/systemd/system/{{ item }}.d/50-infralab-userns.conf"
@@ -156,14 +168,28 @@
     - init_hardening_disable_user_namespaces | bool
     - init_hardening_userns_dropins is changed
 
+# service_facts reports status "failed" instead of the unit file state for a failed unit, so the
+# unit file state is read from systemctl.
+- name: Read whether the listed units are enabled
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ item }}"]
+  loop: >-
+    {{ ansible_facts.services | dict2items | selectattr('key', 'in', init_hardening_userns_units)
+       | map(attribute='key') | list }}
+  register: init_hardening_userns_enabled
+  changed_when: false
+  failed_when: init_hardening_userns_enabled.rc not in [0, 1]
+  check_mode: false
+  when: init_hardening_disable_user_namespaces | bool
+
 # A unit that failed under an earlier run of the sysctl recovers here.
 - name: Start the enabled listed units
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     state: started
   loop: >-
-    {{ ansible_facts.services | dict2items | selectattr('key', 'in', init_hardening_userns_units)
-       | selectattr('value.status', 'equalto', 'enabled') | map(attribute='key') | list }}
+    {{ init_hardening_userns_enabled.results | selectattr('stdout', 'equalto', 'enabled')
+       | map(attribute='item') | list }}
   when: init_hardening_disable_user_namespaces | bool
 
 - name: Set the hardening kernel parameters

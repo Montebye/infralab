@@ -1,4 +1,44 @@
 ---
+- name: Get firewalld configuration
+  ansible.posix.firewalld_info:
+    active_zones: true
+  register: __firewalld_info
+
+- name: Define variable with zones information
+  ansible.builtin.set_fact:
+    __firewalld_zones: "{{ __firewalld_info['firewalld_info']['zones'] }}"
+
+- name: Define list with active zone names
+  ansible.builtin.set_fact:
+    __firewalld_active_zones: "{{ __firewalld_info['collected_zones'] | list }}"
+
+# Every service of a zone counts as unmanaged unless firewalld_services declares it, so a cleanup
+# with an incomplete list would cut the administrators' access. Refuse before any change.
+- name: Find the zones whose ssh service the cleanup would remove
+  ansible.builtin.set_fact:
+    __firewalld_ssh_removed_zones: >-
+      {%- set found = [] -%}
+      {%- for zone in __firewalld_active_zones -%}
+      {%- if 'ssh' in __firewalld_zones[zone]['services']
+          and (firewalld_services | selectattr('zone', 'equalto', zone) | selectattr('name', 'equalto', 'ssh') | list | length) == 0 -%}
+      {%- set _ = found.append(zone) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found | to_json }}
+  when: firewalld_unmanaged_objects_clean | bool
+
+- name: Refuse a cleanup that would remove ssh from a zone
+  ansible.builtin.assert:
+    that:
+      - (__firewalld_ssh_removed_zones | from_json) | length == 0
+    fail_msg: >-
+      firewalld_unmanaged_objects_clean would remove the ssh service from the zone(s)
+      {{ (__firewalld_ssh_removed_zones | from_json) | join(', ') }}, which would cut the
+      administrators' access. Declare {name: ssh, zone: <zone>} in firewalld_services for each of
+      them and run again; nothing was changed.
+    quiet: true
+  when: firewalld_unmanaged_objects_clean | bool
+
 - name: Name the self-service maintenance window of this run
   ansible.builtin.set_fact:
     __firewalld_selfservice_reason: firewalld cleanup
@@ -71,19 +111,6 @@
           {{ (__firewalld_selfservice_export.stdout | from_json).rules
              if (__firewalld_selfservice_admin_stat.stat.exists and __firewalld_selfservice_export.rc == 0)
              else [] }}
-
-    - name: Get firewalld configuration
-      ansible.posix.firewalld_info:
-        active_zones: true
-      register: __firewalld_info
-
-    - name: Define variable with zones information
-      ansible.builtin.set_fact:
-        __firewalld_zones: "{{ __firewalld_info['firewalld_info']['zones'] }}"
-
-    - name: Define list with active zone names
-      ansible.builtin.set_fact:
-        __firewalld_active_zones: "{{ __firewalld_info['collected_zones'] | list }}"
 
     - name: Define variable with unmanaged_[rich_rules,services,protocols,ports,etc]
       ansible.builtin.set_fact:

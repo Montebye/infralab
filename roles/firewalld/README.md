@@ -28,6 +28,11 @@ cleanup would remove them. When `firewalld_selfservice_admin` (default
 4. treats the exported rules as managed, so the cleanup never removes them;
 5. ends the maintenance it began with `maintenance end --reason`, also when the cleanup failed.
 
+Before any of this, and before the maintenance window opens, a cleanup is refused when it would
+remove the `ssh` service from an active zone: `ssh` is in the zone and `firewalld_services` has no
+`{name: ssh, zone: <zone>}` entry for it. The message names the zones. Declare `ssh` per zone
+first; production's zones come from the host survey. Nothing is changed when the guard refuses.
+
 An interrupted cleanup (a lost SSH connection, Ctrl-C) leaves its maintenance marker, and
 participants stay blocked. The next cleanup refuses to run while the marker exists. After checking
 that no cleanup is running, end it with

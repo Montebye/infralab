@@ -86,6 +86,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Role `virt_node`: a pool `device` given as a symlink (`/dev/mapper/...`, `/dev/disk/by-id/...`)
   was refused as not a block device.
 - Role `firewalld`: `firewalld_ports` were applied only when `firewalld_services` was non-empty.
+- Role `firewalld`: `firewalld_unmanaged_objects_clean: true` removed `ssh` from every active zone
+  when `firewalld_services` did not declare it. The cleanup now refuses, before the maintenance
+  window and any change, to remove `ssh` from a zone; declare `{name: ssh, zone: <zone>}` first.
 
 ### Upgrade notes
 
