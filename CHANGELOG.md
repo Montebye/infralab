@@ -71,6 +71,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   list is refused before any change.
 - Role `init`: passwords from `init_users` are set after the sudoers file, so the first run on a fresh
   host keeps the installer's password for sudo until the `NOPASSWD` rule is in place.
+- Roles `virt_node` and `lab_selfservice`: `tar` is installed and required by the preflight; a minimal
+  Rocky Linux 9 has none, and the release archive is unpacked with it.
 - Role `virt_node`: a pool `device` must lie under `/dev/mapper/`, `/dev/disk/by-id/` or
   `/dev/disk/by-uuid/` and must not be mounted elsewhere.
 - Role `firewalld`: a service listed in both `firewalld_services` and `firewalld_services_absent` is

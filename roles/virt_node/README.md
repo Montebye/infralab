@@ -30,7 +30,8 @@ neither is active and not exactly one is enabled.
 
 `virt_node_packages` defaults to everything later roles and the self-service need on a minimal
 Rocky Linux 9: `libvirt qemu-kvm virt-install xorriso python3-libvirt python3-lxml python3-pyyaml
-polkit acl` (`xorriso` provides `/usr/bin/genisoimage`).
+polkit acl tar` (`xorriso` provides `/usr/bin/genisoimage`; `tar` unpacks the self-service
+release).
 
 A pool `device` may be a symlink such as `/dev/mapper/<vg>-<lv>` or `/dev/disk/by-id/...`; the
 role follows it and requires a block device. An LV that the installer already formatted xfs and

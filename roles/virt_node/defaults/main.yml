@@ -1,7 +1,8 @@
 ---
 # Everything the later roles and the self-service need on a minimal Rocky Linux 9: xorriso provides
 # /usr/bin/genisoimage, python3-libvirt and python3-lxml serve community.libvirt (virt_network),
-# python3-pyyaml, polkit and acl are checked by the lab_selfservice preflight.
+# python3-pyyaml, polkit, acl and tar (unarchive of the release) are checked by the lab_selfservice
+# preflight.
 virt_node_packages:
   - libvirt
   - qemu-kvm
@@ -12,6 +13,7 @@ virt_node_packages:
   - python3-pyyaml
   - polkit
   - acl
+  - tar
 virt_node_guests_parallel_shutdown: 10
 virt_node_guests_shutdown_timeout: 300
 # auto keeps the daemon mode the host runs now; modular or monolithic asks for one.
