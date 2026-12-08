@@ -26,4 +26,10 @@ firewalld_services: []
 #    offline: true
 #    immediate: true
 
+# Services removed from a zone, each in runtime and permanent configuration (never a reload or a
+# global cleanup), e.g. installer defaults nobody uses.
+firewalld_services_absent: []
+#  - name: "cockpit"
+#    zone: "public"
+
 firewalld_selfservice_admin: /usr/local/sbin/lab-selfservice-admin

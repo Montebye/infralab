@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+# sadyr0012.infralab.init: /tmp as a tmpfs (init_hardening_tmp_options).
+[Unit]
+Description=Temporary Directory /tmp
+Documentation=https://systemd.io/TEMPORARY_DIRECTORIES
+ConditionPathIsSymbolicLink=!/tmp
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+After=swap.target
+
+[Mount]
+What=tmpfs
+Where=/tmp
+Type=tmpfs
+Options={{ init_hardening_tmp_options | replace('%', '%%') }}
+
+[Install]
+WantedBy=local-fs.target

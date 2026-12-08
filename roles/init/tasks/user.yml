@@ -1,6 +1,27 @@
 ---
 # The loops below run over names only: under -v a result carries its loop item, and a user
 # entry holds password_hash.
+# usermod -u on an account without running processes re-owns its home and leaves files elsewhere with
+# the old UID, so an existing account is never renumbered.
+- name: Read the existing accounts
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Refuse to change the UID of an existing account
+  ansible.builtin.assert:
+    that: >-
+      init_users | selectattr('name', 'equalto', item) | map(attribute='uid', default='') | first | string == ''
+      or item not in getent_passwd
+      or getent_passwd[item][1] | string == (init_users | selectattr('name', 'equalto', item) | map(attribute='uid') | first) | string
+    fail_msg: >-
+      init_users entry {{ item }} asks for uid
+      {{ init_users | selectattr('name', 'equalto', item) | map(attribute='uid', default='') | first }}, but the account
+      exists with uid {{ (getent_passwd[item] | default(['', '?']))[1] }}; the role never changes the UID of an
+      existing account. Correct init_users[].uid (hypervisor UIDs belong in group_vars/virt_node/init.yml) or
+      renumber the account by hand.
+    quiet: true
+  loop: "{{ init_users | map(attribute='name') | list }}"
+
 - name: Ensure init user is present
   vars:
     init_user: "{{ init_users | selectattr('name', 'equalto', item) | first }}"

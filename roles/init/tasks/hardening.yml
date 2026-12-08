@@ -1,0 +1,358 @@
+---
+# Every refusal comes before the first change of this file.
+
+- name: Refuse a host that does not run SELinux enforcing with the targeted policy
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.selinux.status | default('') == 'enabled'
+      - ansible_facts.selinux.mode | default('') == 'enforcing'
+      - ansible_facts.selinux.config_mode | default('') == 'enforcing'
+      - ansible_facts.selinux.type | default('') == 'targeted'
+    fail_msg: >-
+      SELinux on {{ inventory_hostname }} is {{ ansible_facts.selinux | default({}) }}; hardening needs it
+      enabled and enforcing with the targeted policy, at runtime and in /etc/selinux/config. The role
+      never changes the SELinux mode: fix it on the host (console) and run again.
+    quiet: true
+  when: init_hardening_selinux | bool
+
+# The connecting account is the one sudo was called by (as in the sudoers guard in user.yml);
+# without sudo it is the account the facts were gathered as.
+- name: Name the account Ansible connects as
+  ansible.builtin.set_fact:
+    init_hardening_connecting_user: "{{ ansible_facts['env']['SUDO_USER'] | default(ansible_facts['user_id']) }}"
+  when: init_hardening_sshd | bool
+
+- name: Look up the home of the connecting account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ init_hardening_connecting_user }}"
+  when: init_hardening_sshd | bool
+
+- name: Look at the authorized keys of the connecting account
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['getent_passwd'][init_hardening_connecting_user][4] }}/.ssh/authorized_keys"
+  register: init_hardening_keys_stat
+  when: init_hardening_sshd | bool
+
+- name: Read the authorized keys of the connecting account
+  ansible.builtin.slurp:
+    path: "{{ init_hardening_keys_stat.stat.path }}"
+  register: init_hardening_keys_file
+  when:
+    - init_hardening_sshd | bool
+    - init_hardening_keys_stat.stat.exists
+
+- name: Count the authorized keys of the connecting account
+  ansible.builtin.set_fact:
+    init_hardening_connecting_keys: >-
+      {{ ((init_hardening_keys_file.content | b64decode).splitlines() | map('trim')
+          | reject('match', '^(#|$)') | list | length)
+         if init_hardening_keys_stat.stat.exists else 0 }}
+  when: init_hardening_sshd | bool
+
+# Never lock the administrators out: password logins and root logins are switched off only when
+# the account this run connects as can still log in with a key, and every account init_users gives
+# sudo has a key.
+- name: Refuse sshd settings that would lock the connecting account out
+  vars:
+    init_hardening_password_off: "{{ (init_hardening_sshd_settings.PasswordAuthentication | default('yes') | string | lower) in ['no', 'false'] }}"
+    init_hardening_root_off: "{{ (init_hardening_sshd_settings.PermitRootLogin | default('yes') | string | lower) in ['no', 'false'] }}"
+    init_hardening_keyless_admins: >-
+      {{ init_users | selectattr('sudoers_rule', 'defined') | rejectattr('key', 'defined') | map(attribute='name') | list
+         + init_users | selectattr('sudoers_rule', 'defined') | selectattr('key', 'defined')
+           | selectattr('key', 'match', '^\s*$') | map(attribute='name') | list }}
+  ansible.builtin.assert:
+    that:
+      - init_hardening_connecting_user | default('') | length > 0
+      - not (init_hardening_root_off | bool) or init_hardening_connecting_user != 'root'
+      - not (init_hardening_password_off | bool) or init_hardening_connecting_keys | int > 0
+      - not (init_hardening_password_off | bool) or init_hardening_keyless_admins | length == 0
+    fail_msg: >-
+      sshd hardening refused: the run connects as '{{ init_hardening_connecting_user | default('') }}'
+      with {{ init_hardening_connecting_keys | default(0) }} authorized key(s); init_users accounts with a
+      sudoers_rule but no key: {{ init_hardening_keyless_admins }}. PermitRootLogin no needs a
+      connection as another account, PasswordAuthentication no needs a key for the connecting account
+      and for every account with sudo. Add the keys (init_users[].key) or change
+      init_hardening_sshd_settings.
+    quiet: true
+  when: init_hardening_sshd | bool
+
+# libvirt, firewalld and the bridges need these; blacklisting one would break the hypervisor at the next boot.
+- name: Refuse a module blacklist that includes a module the hypervisor needs
+  vars:
+    init_hardening_needed_modules: [bridge, br-netfilter, kvm, kvm-intel, kvm-amd, vhost-net, tun, nf-tables, nf-conntrack]
+    init_hardening_blacklisted_needed: >-
+      {{ init_hardening_module_blacklist | map('replace', '_', '-') | intersect(init_hardening_needed_modules) | list }}
+  ansible.builtin.assert:
+    that: init_hardening_blacklisted_needed | length == 0
+    fail_msg: >-
+      init_hardening_module_blacklist contains modules libvirt, firewalld or the bridges need:
+      {{ init_hardening_blacklisted_needed }}.
+    quiet: true
+
+- name: Read the /tmp entry of /etc/fstab
+  ansible.builtin.command:
+    argv: [findmnt, --fstab, --noheadings, --mountpoint, /tmp]
+  register: init_hardening_tmp_fstab
+  # findmnt exits 1 when /etc/fstab has no such entry.
+  failed_when: init_hardening_tmp_fstab.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: init_hardening_mount_tmp | bool
+
+# /etc/systemd/system/tmp.mount would silently take precedence over a /tmp filesystem from fstab.
+- name: Refuse to replace a /tmp filesystem listed in /etc/fstab
+  ansible.builtin.assert:
+    that: init_hardening_tmp_fstab.rc == 1
+    fail_msg: >-
+      /etc/fstab already mounts /tmp ({{ init_hardening_tmp_fstab.stdout }}); a tmpfs from tmp.mount
+      would hide it. Remove that entry or set init_hardening_mount_tmp: false.
+    quiet: true
+  when: init_hardening_mount_tmp | bool
+
+- name: Read the /home entry of /etc/fstab
+  ansible.builtin.command:
+    argv: [findmnt, --fstab, --noheadings, --mountpoint, /home]
+  register: init_hardening_home_fstab
+  failed_when: init_hardening_home_fstab.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: init_hardening_mount_home | bool
+
+- name: Refuse /home options on a host where /home is not a filesystem of its own
+  ansible.builtin.assert:
+    that: init_hardening_home_fstab.rc == 0
+    fail_msg: >-
+      /etc/fstab has no /home entry: /home is part of another filesystem, and remounting that one
+      noexec would affect more than /home. Give /home its own filesystem or set
+      init_hardening_mount_home: false.
+    quiet: true
+  when: init_hardening_mount_home | bool
+
+- name: Set the hardening kernel parameters
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value | string }}"
+    sysctl_file: /etc/sysctl.d/60-infralab-hardening.conf
+    sysctl_set: true
+    state: present
+    reload: true
+  loop: >-
+    {{ init_hardening_sysctl_settings | dict2items
+       + ([{'key': 'user.max_user_namespaces', 'value': 0}] if init_hardening_disable_user_namespaces | bool else []) }}
+  loop_control:
+    label: "{{ item.key }}"
+  when: init_hardening_sysctl | bool
+
+- name: Never load the blacklisted kernel modules
+  ansible.builtin.template:
+    src: modprobe-blacklist.conf.j2
+    dest: /etc/modprobe.d/60-infralab-blacklist.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Read the loaded kernel modules
+  ansible.builtin.slurp:
+    path: /proc/modules
+  register: init_hardening_proc_modules
+
+# The blacklist stops new loads; a module loaded before it stays until the reboot after the first
+# run (G14).
+- name: Report blacklisted kernel modules that are still loaded
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: blacklisted kernel modules still loaded until the next reboot:
+      {{ init_hardening_loaded_blacklisted }}
+  vars:
+    init_hardening_loaded_blacklisted: >-
+      {{ (init_hardening_proc_modules.content | b64decode).splitlines() | map('split', ' ') | map('first')
+         | map('replace', '_', '-') | intersect(init_hardening_module_blacklist | map('replace', '_', '-')) | list }}
+  when: init_hardening_loaded_blacklisted | length > 0
+
+- name: Install auditd
+  ansible.builtin.dnf:
+    name: audit
+    state: present
+  when: init_hardening_auditd | bool
+
+- name: Ensure auditd is enabled and running
+  ansible.builtin.systemd_service:
+    name: auditd
+    state: started
+    enabled: true
+  when: init_hardening_auditd | bool
+
+- name: Install dnf-automatic
+  ansible.builtin.dnf:
+    name: dnf-automatic
+    state: present
+  when: init_hardening_dnf_automatic | bool
+
+- name: Read the dnf-automatic configuration
+  ansible.builtin.slurp:
+    path: /etc/dnf/automatic.conf
+  register: init_hardening_automatic_conf
+  when:
+    - init_hardening_dnf_automatic | bool
+    - not ansible_check_mode
+
+# reboot = never is also the built-in default; it is written only where the installed
+# dnf-automatic ships the option.
+- name: Apply security updates only and never reboot
+  community.general.ini_file:
+    path: /etc/dnf/automatic.conf
+    section: commands
+    option: "{{ item.key }}"
+    value: "{{ item.value }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: >-
+    {{ [{'key': 'upgrade_type', 'value': 'security'},
+        {'key': 'download_updates', 'value': 'yes'},
+        {'key': 'apply_updates', 'value': 'yes'}]
+       + ([{'key': 'reboot', 'value': 'never'}]
+          if (init_hardening_automatic_conf.content | b64decode) is search('(?m)^\s*#?\s*reboot\s*=') else []) }}
+  loop_control:
+    label: "{{ item.key }}"
+  when:
+    - init_hardening_dnf_automatic | bool
+    - not ansible_check_mode
+
+- name: Ensure the dnf-automatic timer is enabled and running
+  ansible.builtin.systemd_service:
+    name: dnf-automatic.timer
+    state: started
+    enabled: true
+  when: init_hardening_dnf_automatic | bool
+
+- name: Deploy the /tmp tmpfs unit
+  ansible.builtin.template:
+    src: tmp.mount.j2
+    dest: /etc/systemd/system/tmp.mount
+    owner: root
+    group: root
+    mode: '0644'
+  register: init_hardening_tmp_unit
+  when: init_hardening_mount_tmp | bool
+
+- name: Read the current /tmp mount
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, FSTYPE, --mountpoint, /tmp]
+  register: init_hardening_tmp_before
+  failed_when: init_hardening_tmp_before.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: init_hardening_mount_tmp | bool
+
+- name: Enable and start the /tmp tmpfs
+  ansible.builtin.systemd_service:
+    name: tmp.mount
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: init_hardening_mount_tmp | bool
+
+# A tmpfs mounted before the unit changed keeps its old options until it is remounted.
+- name: Remount an existing /tmp tmpfs with the new options
+  ansible.builtin.command:
+    argv: [mount, -o, "remount,{{ init_hardening_tmp_options }}", /tmp]
+  changed_when: true
+  when:
+    - init_hardening_mount_tmp | bool
+    - init_hardening_tmp_unit is changed
+    - init_hardening_tmp_before.stdout | trim == 'tmpfs'
+
+- name: Check the /tmp mount options
+  ansible.builtin.include_tasks: hardening_mount_check.yml
+  vars:
+    init_hardening_mount_path: /tmp
+  when:
+    - init_hardening_mount_tmp | bool
+    - not ansible_check_mode
+
+- name: Mount /var/tmp, /dev/shm and /home without devices, set-id programs or execution
+  ansible.builtin.include_tasks: hardening_mount.yml
+  loop: >-
+    {{ ([{'path': '/var/tmp', 'src': '/var/tmp', 'fstype': 'none', 'opts': 'bind'}] if init_hardening_mount_var_tmp | bool else [])
+       + ([{'path': '/dev/shm', 'src': 'tmpfs', 'fstype': 'tmpfs', 'opts': 'defaults'}] if init_hardening_mount_dev_shm | bool else [])
+       + ([{'path': '/home'}] if init_hardening_mount_home | bool else []) }}
+  loop_control:
+    loop_var: init_hardening_mount
+    label: "{{ init_hardening_mount.path }}"
+
+- name: Configure sshd and check the complete configuration before sshd is reloaded
+  when: init_hardening_sshd | bool
+  block:
+    - name: Deploy the sshd hardening drop-in
+      ansible.builtin.template:
+        src: sshd-infralab.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-infralab.conf
+        owner: root
+        group: root
+        mode: '0600'
+        validate: /usr/sbin/sshd -t -f %s
+        backup: true
+      register: init_hardening_sshd_dropin
+      notify: Reload sshd
+
+    - name: Check the complete sshd configuration before sshd is reloaded
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t]
+      changed_when: false
+      check_mode: false
+
+    - name: Read the effective sshd settings
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T]
+      register: init_hardening_sshd_effective
+      changed_when: false
+      when: not ansible_check_mode
+
+    # Catches a main configuration that does not include sshd_config.d or sets a value first.
+    - name: Require the sshd settings to be in effect
+      vars:
+        init_hardening_sshd_raw: "{{ (('yes' if item.value else 'no') if item.value is boolean else item.value) | string | lower }}"
+        # sshd -T prints canonical forms: times in seconds and without-password for prohibit-password.
+        init_hardening_sshd_expected: >-
+          {{ item.key | lower }} {{ ((init_hardening_sshd_raw[:-1] | int) * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}[init_hardening_sshd_raw[-1]])
+          if init_hardening_sshd_raw is match('^[0-9]+[smhdw]$')
+          else ('without-password' if init_hardening_sshd_raw == 'prohibit-password' else init_hardening_sshd_raw) }}
+      ansible.builtin.assert:
+        that: init_hardening_sshd_expected in init_hardening_sshd_effective.stdout_lines
+        fail_msg: >-
+          sshd -T does not show '{{ init_hardening_sshd_expected }}': /etc/ssh/sshd_config must include
+          /etc/ssh/sshd_config.d/*.conf before it sets {{ item.key }} itself.
+        quiet: true
+      loop: "{{ init_hardening_sshd_settings | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: not ansible_check_mode
+
+  rescue:
+    - name: Put the previous sshd drop-in back
+      ansible.builtin.copy:
+        src: "{{ init_hardening_sshd_dropin.backup_file }}"
+        dest: /etc/ssh/sshd_config.d/00-infralab.conf
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0600'
+      when: init_hardening_sshd_dropin.backup_file is defined
+
+    - name: Remove a new sshd drop-in that did not pass
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-infralab.conf
+        state: absent
+      when:
+        - init_hardening_sshd_dropin is changed
+        - init_hardening_sshd_dropin.backup_file is not defined
+
+    - name: Stop after the sshd configuration was refused
+      ansible.builtin.fail:
+        msg: >-
+          The sshd configuration with init_hardening_sshd_settings did not pass sshd -t or is not in
+          effect (task '{{ ansible_failed_task.name }}': {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg | default('') }});
+          the previous drop-in was restored (a new one was removed). With --force-handlers sshd is reloaded
+          with that previous configuration.

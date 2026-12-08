@@ -23,12 +23,13 @@
   ansible.builtin.assert:
     that:
       - (virt_node_pool.value.keys() | list | sort) in [['device'], ['file']]
-      - virt_node_pool.value.device is not defined or virt_node_pool.value.device is match('^/')
+      - virt_node_pool.value.device is not defined or
+        virt_node_pool.value.device is match('^/dev/(mapper|disk/by-id|disk/by-uuid)/[A-Za-z0-9][A-Za-z0-9_.:+-]*\Z')
       - virt_node_pool.value.file is not defined or
         (virt_node_pool.value.file.path is match('^/') and virt_node_pool.value.file.size_gib | int > 0)
     fail_msg: >-
-      virt_node_selfservice_pools.{{ virt_node_pool.key }} needs exactly one of device (absolute
-      path) or file (absolute path and positive size_gib); got keys
+      virt_node_selfservice_pools.{{ virt_node_pool.key }} needs exactly one of device (a path
+      directly under /dev/mapper/, /dev/disk/by-id/ or /dev/disk/by-uuid/) or file (absolute path and positive size_gib); got keys
       {{ virt_node_pool.value.keys() | list | sort }}.
   loop: "{{ virt_node_selfservice_pools | dict2items }}"
   loop_control:

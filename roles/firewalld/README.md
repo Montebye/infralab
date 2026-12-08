@@ -3,6 +3,12 @@
 Manages firewalld packages, the service, rich rules, services, ports and protocols, and reports
 (or, on request, removes) objects the role does not manage.
 
+`firewalld_ports` are applied whenever the list is non-empty (they used to need a non-empty
+`firewalld_services`). `firewalld_services_absent` (default `[]`) lists `{name, zone}` services to
+remove, each in runtime and permanent configuration; `ssh` is refused. Use it for installer
+defaults nobody runs (on Rocky Linux 9: `cockpit` in `public`; `cockpit`, `mdns`, `samba-client` in
+`internal`) only after the host survey shows they are unused.
+
 ## Cleanup of unmanaged objects
 
 `firewalld_unmanaged_objects_clean` (default `false`) lets the run disable rich rules, services,

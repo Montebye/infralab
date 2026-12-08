@@ -8,4 +8,4 @@
     port: "{{ item['port'] }}"
     immediate: "{{ item['immediate'] | default(true) }}"
   loop: "{{ firewalld_ports }}"
-  when: firewalld_services | length != 0
+  when: firewalld_ports | length != 0

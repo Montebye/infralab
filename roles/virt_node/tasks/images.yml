@@ -5,12 +5,68 @@
       - item.dest is match('^/')
       - item.src is match('^(https?://|/)')
       - item.sha256 is match('^[0-9a-f]{64}$')
+      - item.from_controller | default(false) is boolean
+      - not (item.from_controller | default(false)) or item.src is match('^/')
     fail_msg: >-
-      virt_node_images entries need an absolute dest, an http(s) URL or absolute path as src and
-      a lowercase 64-digit sha256; entry for dest {{ item.dest | default('<missing>') }} does not.
+      virt_node_images entries need an absolute dest, an http(s) URL or absolute path as src (an
+      absolute path when from_controller is true), a lowercase 64-digit sha256 and a boolean
+      from_controller; entry for dest {{ item.dest | default('<missing>') }} does not.
   loop: "{{ virt_node_images }}"
   loop_control:
     label: "{{ item.dest | default('<missing>') }}"
+
+# get_url and copy need an existing parent; a fresh OS has none for a new image location.
+- name: Create the base image directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+  loop: "{{ virt_node_images | map(attribute='dest') | map('dirname') | unique | list }}"
+
+- name: Restore the SELinux context of the base image directories
+  ansible.builtin.command:
+    argv: [restorecon, -v, "{{ item }}"]
+  register: virt_node_image_dir_restorecon
+  changed_when: virt_node_image_dir_restorecon.stdout | length > 0
+  loop: "{{ virt_node_images | map(attribute='dest') | map('dirname') | unique | list }}"
+  when: not ansible_check_mode
+
+- name: Hash base image sources on the controller
+  ansible.builtin.stat:
+    path: "{{ item.src }}"
+    checksum_algorithm: sha256
+  register: virt_node_controller_source_stat
+  delegate_to: localhost
+  become: false
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.src }}"
+  when: item.from_controller | default(false)
+
+- name: Verify base image sources on the controller before they are sent
+  ansible.builtin.assert:
+    that: item.stat.exists and item.stat.checksum == item.item.sha256
+    fail_msg: >-
+      Controller image {{ item.item.src }} is absent or does not have sha256 {{ item.item.sha256 }};
+      nothing was sent to {{ item.item.dest }}.
+  loop: "{{ virt_node_controller_source_stat.results }}"
+  loop_control:
+    label: "{{ item.item.src }}"
+  when: item.skipped is not defined
+
+- name: Send base images from the controller
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ virt_node_images }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  when: item.from_controller | default(false)
 
 - name: Download base images
   ansible.builtin.get_url:
@@ -33,7 +89,7 @@
   loop: "{{ virt_node_images }}"
   loop_control:
     label: "{{ item.src }}"
-  when: item.src is not match('^https?://')
+  when: item.src is not match('^https?://') and not (item.from_controller | default(false))
 
 - name: Verify local base image sources before they reach their destination
   ansible.builtin.assert:
@@ -57,7 +113,7 @@
   loop: "{{ virt_node_images }}"
   loop_control:
     label: "{{ item.dest }}"
-  when: item.src is not match('^https?://')
+  when: item.src is not match('^https?://') and not (item.from_controller | default(false))
 
 - name: Hash the base images
   ansible.builtin.stat:

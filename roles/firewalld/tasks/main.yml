@@ -11,6 +11,10 @@
 - ansible.builtin.import_tasks: ports.yml
   tags: firewalld.ports
 
+- name: Remove the services nobody uses
+  ansible.builtin.import_tasks: services_absent.yml
+  tags: firewalld.services_absent
+
 - ansible.builtin.import_tasks: protocols.yml
   tags: firewalld.protocols
 

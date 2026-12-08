@@ -27,13 +27,44 @@
       else 'monolithic' if virt_node_monolithic_active
       else 'none' }}
 
+# A freshly installed libvirt has its units enabled by the presets but nothing started. The mode
+# that would run after a reboot is then the host's mode: taken only when exactly one mode is
+# enabled, so auto still never chooses between two configured modes.
+- name: Read which libvirt units start at boot when none is running
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ item }}"]
+  loop:
+    - virtqemud.socket
+    - virtqemud.service
+    - libvirtd.socket
+    - libvirtd.service
+  register: virt_node_enabled_probe
+  # is-enabled exits 1 for a disabled unit and 4 for a missing one; anything else is a failure.
+  failed_when: virt_node_enabled_probe.rc not in [0, 1, 4]
+  changed_when: false
+  check_mode: false
+  when: virt_node_detected_mode == 'none'
+
+- name: Take the enabled libvirt mode of a host where none is running
+  ansible.builtin.set_fact:
+    virt_node_detected_mode: >-
+      {{ 'modular' if (__virt_node_modular_enabled and not __virt_node_monolithic_enabled)
+      else 'monolithic' if (__virt_node_monolithic_enabled and not __virt_node_modular_enabled)
+      else 'none' }}
+  vars:
+    __virt_node_unit_states: "{{ virt_node_enabled_probe.results | map(attribute='stdout') | map('trim') | list }}"
+    __virt_node_modular_enabled: "{{ __virt_node_unit_states[0:2] | select('in', ['enabled', 'enabled-runtime']) | list | length > 0 }}"
+    __virt_node_monolithic_enabled: "{{ __virt_node_unit_states[2:4] | select('in', ['enabled', 'enabled-runtime']) | list | length > 0 }}"
+  when: virt_node_detected_mode == 'none'
+
 - name: Refuse to guess the libvirt mode
   ansible.builtin.fail:
     msg: >-
       virt_node_libvirt_mode is auto but the running libvirt mode is
       {{ virt_node_detected_mode }} (modular units active: {{ virt_node_modular_active }},
-      monolithic units active: {{ virt_node_monolithic_active }}). Set virt_node_libvirt_mode to
-      modular or monolithic and virt_node_libvirt_convert to true to choose one explicitly.
+      monolithic units active: {{ virt_node_monolithic_active }}; with none active, not exactly one
+      mode enabled at boot either). Set virt_node_libvirt_mode to modular or monolithic and
+      virt_node_libvirt_convert to true to choose one explicitly.
   when: virt_node_libvirt_mode == 'auto' and virt_node_detected_mode in ['ambiguous', 'none']
 
 - name: Refuse an unrequested libvirt mode conversion

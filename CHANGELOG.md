@@ -32,6 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   release that reads these settings.
 - Role `init`: an optional `uid` for a user and `append_groups`/`groups` handling of supplementary
   groups.
+- Role `init`: optional host hardening (`init_hardening`, default `false`), each part behind its own
+  switch: SELinux enforcing/targeted check, sshd drop-in checked with `sshd -t` and `sshd -T` before
+  the reload with a guard against locking out the connecting account, kernel parameters, a module
+  blacklist, auditd, dnf-automatic for security updates without reboot, and `nodev,nosuid,noexec`
+  on `/tmp` (tmpfs), `/var/tmp` (bind), `/dev/shm` and `/home`.
+- Role `firewalld`: `firewalld_services_absent` removes listed services per zone in runtime and
+  permanent configuration (never `ssh`).
+- Role `virt_node`: images can come from the controller (`from_controller: true`); image
+  directories are created; the default package list covers a minimal Rocky Linux 9.
 
 ### Changed
 
@@ -49,6 +58,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   runs inside self-service maintenance when `lab-selfservice-admin` is installed
   (`firewalld_selfservice_admin`) and keeps the rules the service owns.
 - Role `init`: the sudoers drop-in is written once, mode 0440 and validated with `visudo`.
+- Role `virt_node`: with `auto` and no libvirt mode running (a fresh install), the mode whose
+  units are enabled is taken when exactly one is.
+- Role `init`: refuses to change the UID of an account that already exists.
+- Role `virt_node`: a pool `device` must lie under `/dev/mapper/`, `/dev/disk/by-id/` or
+  `/dev/disk/by-uuid/` and must not be mounted elsewhere.
+- Role `firewalld`: a service listed in both `firewalld_services` and `firewalld_services_absent` is
+  refused.
+
+### Fixed
+
+- Role `virt_node`: a pool `device` given as a symlink (`/dev/mapper/...`, `/dev/disk/by-id/...`)
+  was refused as not a block device.
+- Role `firewalld`: `firewalld_ports` were applied only when `firewalld_services` was non-empty.
 
 ### Upgrade notes
 

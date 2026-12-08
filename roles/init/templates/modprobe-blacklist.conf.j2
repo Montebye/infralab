@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# sadyr0012.infralab.init: init_hardening_module_blacklist.
+{% for module in init_hardening_module_blacklist %}
+install {{ module }} /bin/false
+blacklist {{ module }}
+{% endfor %}

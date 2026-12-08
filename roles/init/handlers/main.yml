@@ -1,0 +1,6 @@
+---
+# Reached only after the complete configuration passed sshd -t (tasks/hardening.yml).
+- name: Reload sshd
+  ansible.builtin.systemd_service:
+    name: sshd
+    state: reloaded

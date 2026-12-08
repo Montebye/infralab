@@ -1,0 +1,77 @@
+---
+# One of /var/tmp, /dev/shm, /home (init_hardening_mount: {path} plus src, fstype, opts to use when
+# /etc/fstab has no entry). An existing entry keeps its source, type, options, dump and pass;
+# only exec, suid and dev are replaced by noexec, nosuid and nodev.
+- name: Read the fstab entry of {{ init_hardening_mount.path }}
+  ansible.builtin.command:
+    argv: [findmnt, --fstab, --noheadings, --pairs, --output, 'SOURCE,FSTYPE,OPTIONS,FREQ,PASSNO', --mountpoint, "{{ init_hardening_mount.path }}"]
+  register: init_hardening_mount_fstab
+  # findmnt exits 1 when /etc/fstab has no such entry.
+  failed_when: init_hardening_mount_fstab.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a missing fstab entry of {{ init_hardening_mount.path }}
+  ansible.builtin.assert:
+    that: init_hardening_mount_fstab.rc == 0 or init_hardening_mount.src is defined
+    fail_msg: "/etc/fstab has no entry for {{ init_hardening_mount.path }}; it must be a filesystem of its own."
+    quiet: true
+
+- name: Work out the fstab entry of {{ init_hardening_mount.path }}
+  vars:
+    init_hardening_mount_found: >-
+      {{ dict(init_hardening_mount_fstab.stdout | regex_findall('([A-Z]+)="([^"]*)"')) }}
+    init_hardening_mount_base: >-
+      {{ (init_hardening_mount_found.OPTIONS if init_hardening_mount_fstab.rc == 0 else init_hardening_mount.opts).split(',')
+         | reject('in', ['exec', 'suid', 'dev', 'noexec', 'nosuid', 'nodev']) | list }}
+  ansible.builtin.set_fact:
+    init_hardening_mount_entry:
+      src: "{{ init_hardening_mount_found.SOURCE if init_hardening_mount_fstab.rc == 0 else init_hardening_mount.src }}"
+      fstype: "{{ init_hardening_mount_found.FSTYPE if init_hardening_mount_fstab.rc == 0 else init_hardening_mount.fstype }}"
+      opts: "{{ (init_hardening_mount_base + ['nodev', 'nosuid', 'noexec']) | join(',') }}"
+      dump: "{{ init_hardening_mount_found.FREQ | default('0', true) }}"
+      passno: "{{ init_hardening_mount_found.PASSNO | default('0', true) }}"
+      bind: "{{ 'bind' in init_hardening_mount_base }}"
+
+- name: Write the fstab entry of {{ init_hardening_mount.path }}
+  ansible.posix.mount:
+    path: "{{ init_hardening_mount.path }}"
+    src: "{{ init_hardening_mount_entry.src }}"
+    fstype: "{{ init_hardening_mount_entry.fstype }}"
+    opts: "{{ init_hardening_mount_entry.opts }}"
+    dump: "{{ init_hardening_mount_entry.dump }}"
+    passno: "{{ init_hardening_mount_entry.passno }}"
+    state: present
+
+- name: Read the current options of {{ init_hardening_mount.path }}
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, OPTIONS, --mountpoint, "{{ init_hardening_mount.path }}"]
+  register: init_hardening_mount_live
+  # findmnt exits 1 when nothing is mounted there; with stacked mounts the last line is the top one.
+  failed_when: init_hardening_mount_live.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+
+- name: Mount from /etc/fstab {{ init_hardening_mount.path }}
+  ansible.builtin.command:
+    argv: [mount, "{{ init_hardening_mount.path }}"]
+  changed_when: true
+  when: init_hardening_mount_live.rc == 1
+
+- name: Remount without devices, set-id programs or execution {{ init_hardening_mount.path }}
+  ansible.builtin.command:
+    argv:
+      - mount
+      - -o
+      - "remount,{{ 'bind,' if init_hardening_mount_entry.bind | bool else '' }}nodev,nosuid,noexec"
+      - "{{ init_hardening_mount.path }}"
+  changed_when: true
+  when:
+    - init_hardening_mount_live.rc == 0
+    - not (['nodev', 'nosuid', 'noexec'] is subset(init_hardening_mount_live.stdout_lines | last | trim | split(',')))
+
+- name: Check the options of {{ init_hardening_mount.path }}
+  ansible.builtin.include_tasks: hardening_mount_check.yml
+  vars:
+    init_hardening_mount_path: "{{ init_hardening_mount.path }}"
+  when: not ansible_check_mode

@@ -20,6 +20,11 @@
 - import_tasks: bash_profile.yml
   tags: init.bash_profile
 
+- name: Harden the host
+  ansible.builtin.import_tasks: hardening.yml
+  when: init_hardening | bool
+  tags: init.hardening
+
 - import_tasks: reboot.yml
   tags:
     - never

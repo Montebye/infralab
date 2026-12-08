@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# sadyr0012.infralab.init: init_hardening_sshd_settings. sshd takes the first value it reads,
+# and this file sorts before the distribution's drop-ins.
+{% for key, value in init_hardening_sshd_settings.items() %}
+{{ key }} {{ (('yes' if value else 'no') if value is boolean else value) }}
+{% endfor %}

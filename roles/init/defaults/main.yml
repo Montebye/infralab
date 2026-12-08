@@ -27,3 +27,71 @@ init_packages_default:
   - nc
   - nmap
   - curl
+
+# Host hardening (tasks/hardening.yml). Off by default: the role also runs on hosts that are not
+# hypervisors. Every part below has its own switch and applies only when init_hardening is true.
+init_hardening: false
+
+# SELinux must already run enforcing with the targeted policy (runtime and configuration); the
+# role refuses otherwise and never changes the mode itself.
+init_hardening_selinux: true
+
+# sshd drop-in /etc/ssh/sshd_config.d/00-infralab.conf (sorts before the distribution's files;
+# sshd takes the first value). Checked with sshd -t before sshd is reloaded.
+init_hardening_sshd: true
+init_hardening_sshd_settings:
+  PermitRootLogin: "no"
+  PasswordAuthentication: "no"
+  KbdInteractiveAuthentication: "no"
+  PermitEmptyPasswords: "no"
+  AllowAgentForwarding: "no"
+  X11Forwarding: "no"
+  MaxAuthTries: 3
+  LoginGraceTime: 30
+
+init_hardening_sysctl: true
+init_hardening_sysctl_settings:
+  kernel.randomize_va_space: 2
+  kernel.kptr_restrict: 1
+  kernel.dmesg_restrict: 1
+  kernel.yama.ptrace_scope: 1
+  # 2 is the RHEL default and can be lowered again without a reboot; 1 cannot.
+  kernel.unprivileged_bpf_disabled: 2
+  net.core.bpf_jit_harden: 2
+  kernel.perf_event_paranoid: 2
+  dev.tty.ldisc_autoload: 0
+  fs.protected_symlinks: 1
+  fs.protected_hardlinks: 1
+  fs.protected_fifos: 2
+  fs.protected_regular: 2
+  fs.suid_dumpable: 0
+# user.max_user_namespaces = 0; only after a stand run shows libvirt, QEMU and the executor work.
+init_hardening_disable_user_namespaces: false
+
+# Kernel modules that are never loaded (install <module> /bin/false and blacklist).
+init_hardening_module_blacklist:
+  - dccp
+  - sctp
+  - rds
+  - tipc
+  - cramfs
+  - freevxfs
+  - jffs2
+  - hfs
+  - hfsplus
+  - udf
+
+init_hardening_auditd: true
+
+# dnf-automatic applies security updates only and never reboots.
+init_hardening_dnf_automatic: true
+
+# Mount options for the places every account can write: nothing is executed from there.
+# /tmp becomes a tmpfs through the systemd unit tmp.mount.
+init_hardening_mount_tmp: true
+init_hardening_tmp_options: mode=1777,strictatime,nosuid,nodev,noexec,size=50%,nr_inodes=1m
+# /var/tmp is bind-mounted onto itself.
+init_hardening_mount_var_tmp: true
+init_hardening_mount_dev_shm: true
+# /home must be its own filesystem in /etc/fstab.
+init_hardening_mount_home: true

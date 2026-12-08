@@ -1,0 +1,40 @@
+---
+- name: Check the services to remove
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - item.name | default('') is string
+      - item.name | default('') is match('^[a-z0-9][a-z0-9_.-]*$')
+      - item.zone | default('') is string
+      - item.zone | default('') is match('^[A-Za-z0-9_-]+$')
+      - item.name | default('') != 'ssh'
+    fail_msg: >-
+      firewalld_services_absent entries need a service name and a zone, and never remove ssh
+      (that would cut the administrators' access); got {{ item }}.
+  loop: "{{ firewalld_services_absent }}"
+
+# An entry in both lists would be enabled and removed again on every run.
+- name: Refuse a service that is both enabled and removed
+  ansible.builtin.assert:
+    that: >-
+      firewalld_services | selectattr('name', 'equalto', item.name) | selectattr('zone', 'equalto', item.zone)
+      | list | length == 0
+    fail_msg: >-
+      {{ item.zone }}/{{ item.name }} is in both firewalld_services and firewalld_services_absent; it would be
+      enabled and removed on every run. Remove it from one list.
+    quiet: true
+  loop: "{{ firewalld_services_absent }}"
+  loop_control:
+    label: "{{ item.zone }}/{{ item.name }}"
+
+- name: Remove services from their zones in runtime and permanent configuration
+  ansible.posix.firewalld:
+    service: "{{ item.name }}"
+    zone: "{{ item.zone }}"
+    state: disabled
+    permanent: true
+    immediate: true
+    offline: true
+  loop: "{{ firewalld_services_absent }}"
+  loop_control:
+    label: "{{ item.zone }}/{{ item.name }}"

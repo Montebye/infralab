@@ -4,9 +4,12 @@
     virt_node_pool_root: >-
       /var/lib/libvirt/images/selfservice{{ '' if virt_node_pool.key == virt_node_selfservice_default_pool else '-' ~ virt_node_pool.key }}
 
+# /dev/mapper/* and /dev/disk/by-id/* are symlinks to the block device; without follow the stat
+# describes the link and the check below would refuse every such path.
 - name: Look at the pool device
   ansible.builtin.stat:
     path: "{{ virt_node_pool.value.device }}"
+    follow: true
   register: virt_node_pool_device
   when: virt_node_pool.value.device is defined
 
@@ -16,6 +19,26 @@
     fail_msg: >-
       virt_node_selfservice_pools.{{ virt_node_pool.key }}.device {{ virt_node_pool.value.device }} is not an
       existing block device.
+  when: virt_node_pool.value.device is defined
+
+# A mistyped device name must not mount another filesystem a second time at the pool root.
+- name: Find where the pool device is mounted
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, TARGET, --source, "{{ virt_node_pool.value.device }}"]
+  register: virt_node_pool_device_mounts
+  # findmnt exits 1 when the device is not mounted.
+  failed_when: virt_node_pool_device_mounts.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: virt_node_pool.value.device is defined
+
+- name: Refuse a pool device that is mounted elsewhere
+  ansible.builtin.assert:
+    that: virt_node_pool_device_mounts.stdout_lines | reject('equalto', virt_node_pool_root) | list | length == 0
+    fail_msg: >-
+      virt_node_selfservice_pools.{{ virt_node_pool.key }}.device {{ virt_node_pool.value.device }} is already
+      mounted at {{ virt_node_pool_device_mounts.stdout_lines }}; the pool root is {{ virt_node_pool_root }}.
+    quiet: true
   when: virt_node_pool.value.device is defined
 
 - name: Create the pool backing file

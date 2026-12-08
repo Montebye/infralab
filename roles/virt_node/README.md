@@ -18,9 +18,20 @@ monolithic units are still enabled therefore changes them, even with `auto`.
 | `virt_node_modular_sockets` | ten `virt*d.socket` units | Enabled and started in modular mode. |
 | `virt_node_guests_parallel_shutdown` | `10` | `PARALLEL_SHUTDOWN` of `libvirt-guests` (always managed). |
 | `virt_node_guests_shutdown_timeout` | `300` | `SHUTDOWN_TIMEOUT` of `libvirt-guests`. |
-| `virt_node_selfservice_pools` | `{}` | Storage class (`^[a-z][a-z0-9]{0,15}$`, 1 to 8) mapped to exactly one of `device: /dev/...` or `file: {path, size_gib}` (test hosts only). No device or file may serve two classes. Each pool gets an xfs filesystem (never forced) mounted on its class root. The single-pool variable `virt_node_selfservice_pool` is gone, without a shim. |
+| `virt_node_selfservice_pools` | `{}` | Storage class (`^[a-z][a-z0-9]{0,15}$`, 1 to 8) mapped to exactly one of `device: /dev/mapper/...`, `/dev/disk/by-id/...` or `/dev/disk/by-uuid/...` (anything else is refused, and so is a device already mounted outside its pool root) or `file: {path, size_gib}` (test hosts only). No device or file may serve two classes. Each pool gets an xfs filesystem (never forced) mounted on its class root. The single-pool variable `virt_node_selfservice_pool` is gone, without a shim. |
 | `virt_node_selfservice_default_pool` | `''` | The class that owns `/var/lib/libvirt/images/selfservice`; required (and must be a key of the pools) when pools are given. Every other class is mounted at `/var/lib/libvirt/images/selfservice-<class>`. It must equal `lab_selfservice_default_storage_class`. |
-| `virt_node_images` | `[]` | Entries `{dest, src, sha256}`; `src` is an http(s) URL or a local path. Each image must be a standalone qcow2. |
+| `virt_node_images` | `[]` | Entries `{dest, src, sha256}` and optional `from_controller` (default `false`); `src` is an http(s) URL, an absolute path on the host, or with `from_controller: true` an absolute path on the Ansible controller (hashed there before it is sent). The parent directory of `dest` is created (root, 0711, like libvirt's own image directory) and relabelled. Each image must be a standalone qcow2. |
 
 Mode detection reads the active state of `virtqemud.socket`/`virtqemud.service` and
-`libvirtd.socket`/`libvirtd.service`. `auto` fails when both or neither mode is active.
+`libvirtd.socket`/`libvirtd.service`. When neither mode is active (a freshly installed libvirt,
+whose presets enable units but start nothing) it reads which of these units are enabled and takes
+that mode when exactly one mode is enabled. `auto` fails when both modes are active, or when
+neither is active and not exactly one is enabled.
+
+`virt_node_packages` defaults to everything later roles and the self-service need on a minimal
+Rocky Linux 9: `libvirt qemu-kvm virt-install xorriso python3-libvirt python3-lxml python3-pyyaml
+polkit acl` (`xorriso` provides `/usr/bin/genisoimage`).
+
+A pool `device` may be a symlink such as `/dev/mapper/<vg>-<lv>` or `/dev/disk/by-id/...`; the
+role follows it and requires a block device. An LV that the installer already formatted xfs and
+mounted on the class root is kept as it is (`force: false`).

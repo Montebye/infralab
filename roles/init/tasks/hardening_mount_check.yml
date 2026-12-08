@@ -1,0 +1,15 @@
+---
+- name: Read the mount options of {{ init_hardening_mount_path }}
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, OPTIONS, --mountpoint, "{{ init_hardening_mount_path }}"]
+  register: init_hardening_mount_result
+  changed_when: false
+  check_mode: false
+
+- name: Require nodev, nosuid and noexec on {{ init_hardening_mount_path }}
+  ansible.builtin.assert:
+    that: "['nodev', 'nosuid', 'noexec'] is subset(init_hardening_mount_result.stdout_lines | last | trim | split(','))"
+    fail_msg: >-
+      {{ init_hardening_mount_path }} is mounted with '{{ init_hardening_mount_result.stdout_lines | last | trim }}',
+      not nodev,nosuid,noexec.
+    quiet: true
