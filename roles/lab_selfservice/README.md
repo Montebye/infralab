@@ -62,30 +62,42 @@ and `/usr/local/bin/` prefixes they select from the installed manifest): everyth
   runs the drift audit: `audit --deployment` keeps its meaning of runtime and access checks.
 - `lab_selfservice_manage_accounts` (default `false`): when `true`, the role creates or completes
   the policy users after it installs the checked policy and before it sets the group membership
-  (`tasks/accounts.yml`). It refuses, before any change, a policy username listed in `lab_selfservice_protected_accounts` (default `[]`; the test
-  profile lists `akuznetsov`, `cloudlab`, `root`), a key owner that is not a policy username, a
-  UID outside 1000–59999 and a key that is not one plain public key line (no options, no newline). An existing account must already have the policy UID; the role never changes a
-  UID and never removes an account. Before it changes any account it runs
-  `lab-selfservice-admin account-check` for every existing policy account, so an account in a
-  privileged group stops the run instead of losing its groups. Each user gets shell `/bin/bash`, a home directory and, with
-  `append: false`, exactly the group `lab-selfservice` when `enabled` and no supplementary group
-  otherwise, so disabling a user in the policy removes it from the group on the next run.
+  (`tasks/accounts.yml`). A policy username listed in `lab_selfservice_protected_accounts`
+  (default `[]`; the test profile lists `akuznetsov`, `cloudlab`, `root`) is refused before any
+  change whether or not `lab_selfservice_manage_accounts` is `true`; with account management on,
+  the role also refuses a key owner that is not a policy username, a UID outside 1000–59999 and a
+  key that is not one plain public key line (no options, no newline). An existing account must
+  already have the policy UID; the role never changes a UID and never removes an account. Before
+  it changes any account it runs `lab-selfservice-admin account-check` for every existing policy
+  account, so an account in a privileged group stops the run instead of losing its groups. Each
+  user gets shell `/bin/bash`, a home directory and, with `append: false`, both `lab-selfservice`
+  and `lab-selfservice-accounts` when `enabled`, or `lab-selfservice-accounts` alone otherwise, so
+  disabling a user in the policy revokes admission without lifting fapolicyd or Polkit denies.
+  Removing a user from the policy instead takes it out of both groups: the denies are lifted while
+  its shell and keys stay. Retire a participant with `enabled: false`; to stop a disabled
+  account from running anything, expire it (`chage -E 0`) and end its sessions
+  (`loginctl terminate-user`).
 - `lab_selfservice_manage_fapolicyd` (default `false`; `tasks/fapolicyd.yml`): when `true`,
-  members of `lab-selfservice` cannot run their own files (`./x`, `ld.so ./x`, untrusted shared
-  libraries) and cannot hand script files of the recognised language types to an interpreter
-  (`python3 x.py`, `bash x.sh`, `perl x.pl`). This raises the bar; it is not a boundary: arbitrary
-  code stays reachable through trusted interpreters, and the boundary remains the executor's
-  checks (`docs/security.md` of the service, invariants 1-11). The role installs the `fapolicyd`
-  package, sets `permissive = 0` and `trust = rpmdb,file` in `fapolicyd.conf`, removes the
-  package's default rules (they deny untrusted programs to every account, Ansible's modules
-  included) except `10-languages.rules`, and writes `rules.d/50-infralab-selfservice.rules`: every
-  deny names the group's GID (supplementary membership counts), the last rule allows everything
-  else. Only processes that hold the group are restricted: root, administrators, libvirt and QEMU
-  and the executor behind `pkexec` are not. Ansible tasks that run as a participant
-  (`become_user`, the key tasks below) are restricted too, so they run pipelined
-  (`ansible_pipelining: true`): the module reaches the interpreter on stdin instead of as a file
-  the participant's interpreter would be refused. The rules are parsed together with
-  `10-languages.rules` before they are installed, and `fagenrules` keeps the previous
+  members of the participant restriction group `lab-selfservice-accounts` (every policy user,
+  enabled or disabled) and of the admission group `lab-selfservice` cannot run their own files
+  (`./x`, `ld.so ./x`, untrusted shared libraries) and cannot hand script files of the recognised
+  language types to an interpreter (`python3 x.py`, `bash x.sh`, `perl x.pl`). This raises the
+  bar; it is not a boundary: arbitrary code stays reachable through trusted interpreters, and the
+  boundary remains the executor's checks (`docs/security.md` of the service, invariants 1-11). The
+  role installs the `fapolicyd` package, sets `permissive = 0` and `trust = rpmdb,file` in
+  `fapolicyd.conf`, removes the package's default rules (they deny untrusted programs to every
+  account, Ansible's modules included) except `10-languages.rules`, and writes
+  `rules.d/50-infralab-selfservice.rules`: every deny is written once for the GID of
+  `lab-selfservice-accounts` and once for the GID of `lab-selfservice` (supplementary membership
+  counts), the last rule allows everything else. The admission group is named too because a
+  process keeps the groups of its login: a session opened before a host moved to the two-group
+  model holds only `lab-selfservice` until it ends. The Polkit deny block names both groups for the
+  same reason. Only processes that hold one of the groups are restricted: root, administrators,
+  libvirt and QEMU and the executor behind `pkexec` are not. Ansible tasks that run as a
+  participant (`become_user`, the key tasks below) are restricted too, so they run pipelined
+  (`ansible_pipelining: true`) with `PYTHONNOUSERSITE=1` and a 60 s timeout: the module reaches the
+  interpreter on stdin instead of as a file the participant's interpreter would be refused. The rules are parsed
+  together with `10-languages.rules` before they are installed, and `fagenrules` keeps the previous
   `compiled.rules` when the merged set fails. The trust file `trust.d/infralab-selfservice` lists
   the public client of the installed release (`/opt/infralab-labctl/**`, `/usr/local/bin/*` from
   the manifest, measured on the host) and is rewritten on every run, so an upgrade replaces it. A
@@ -96,13 +108,16 @@ and `/usr/local/bin/` prefixes they select from the installed manifest): everyth
   reload that a failed or interrupted run did not finish is kept as the root-only marker
   `/var/lib/infralab-selfservice/fapolicyd-reload-pending` (0600): it is written as soon as the
   configuration, rules or trust file changed, removed only after the generations check passed, and
-  the next run reloads while it exists even when nothing changed. A
-  daemon that was not running is started fresh, loads everything and is not reloaded (a running one that only gets enabled is). The run refuses a group with GID 0 or one that
-  holds the connecting account, a `fapolicyd.rules` file and any rule file that is neither the
-  package's nor the role's. Last, `nobody` holding the group as a supplementary group must run
-  `labctl --help` and must be refused (EPERM) `ld.so /usr/bin/true`, a shell script and a Python
-  script, each probe under `timeout` and a task timeout; the probe scripts are removed. Denials are
-  logged by fapolicyd (`journalctl -u fapolicyd`). Skipped in `--check`.
+  the next run reloads while it exists even when nothing changed. A daemon that was not running is
+  started fresh, loads everything and is not reloaded (a running one that only gets enabled is).
+  Before installing or modifying fapolicyd, the run refuses either group with GID 0, one that holds
+  the connecting account or any protected account, any member of either group (supplementary or
+  primary GID) that `lab-selfservice-admin account-check` refuses, a `fapolicyd.rules` file and any
+  rule file that is neither the package's nor the role's. Last, `nobody` holding one of the two
+  groups as a supplementary group, once per group, must run `labctl --help` and must be refused
+  (EPERM) `ld.so /usr/bin/true`, a shell script and a Python script, each probe under `timeout`
+  and a task timeout; the probe scripts are removed. Denials are logged by fapolicyd (`journalctl -u fapolicyd`). Skipped in
+  `--check`.
   - Not closed: code given to an interpreter on its command line or stdin (`python3 -c`,
     `bash -c`, `bash < file`); text without a shebang that fapolicyd types as `text/plain`
     (`bash file`); native code that a trusted interpreter writes to memory and executes
@@ -122,15 +137,30 @@ and `/usr/local/bin/` prefixes they select from the installed manifest): everyth
     starting fapolicyd again). Without them it changes nothing.
 - `lab_selfservice_account_keys` (default `{}`): map of policy username to a list of SSH public
   key lines. The role creates `~/.ssh` (0700) and adds each line to `~/.ssh/authorized_keys`
-  (0600) with `lineinfile`, both as the account itself (`become_user`, pipelined), never as root, because the
-  account controls its home; other keys in the file stay. Removing a key from the map does not
-  remove it from the host. In check mode the home directories do not exist yet, so keys are skipped.
+  (0600) with `lineinfile`, both as the account itself (`become_user`, pipelined,
+  `PYTHONNOUSERSITE=1`, 60 s timeout), never as root, because the account controls its home; other
+  keys in the file stay. Removing a key from the map does not remove it from the host. In check mode
+  the home directories do not exist yet, so keys are skipped.
+  - What this prevents and what it does not: the results are not registered, but the
+    `ansible_facts` a module returns become host facts all the same, and host facts outrank
+    inventory variables for the rest of the run. Before any account change the run therefore
+    requires `kernel.yama.ptrace_scope` 1 or more (read from `/proc/sys/kernel/yama/ptrace_scope`;
+    role `init` sets 1 with `init_hardening` and `init_hardening_sysctl`), so that no other
+    process of the participant can attach to the module (ptrace, `/proc/<pid>/mem`), and
+    `PYTHONNOUSERSITE=1` keeps the participant's `.pth` files out. Not prevented: the module
+    writes its payload zip to the system temporary directory as the participant before it
+    imports it, so a process of the participant could replace that file and forge facts (a
+    hypothesis, not tried); installing the keys root-side, outside the home, would close it. The
+    participant can also make a key task fail or stall (a read-only `~/.ssh`, a directory named
+    `authorized_keys`), which fails the run inside the fail-closed block and so closes admission;
+    the loop label names the account.
 
 | Key | Default | Range | Used from |
 | --- | --- | --- | --- |
 | `command_timeout_seconds` | 120 | 10-3600 | 0.2 |
 | `provision_timeout_seconds` | 900 | 60-7200 | 0.2 |
 | `stop_timeout_seconds` | 90 | 10-900 | 0.2 |
+| `guest_agent_timeout_seconds` | 15 | 10-900 | 0.9 |
 | `participant_cpu_quota_percent` | 100 | 10-6400 | 0.2 |
 | `participant_memory_max_mib` | 512 | 128-1048576 | 0.2 |
 | `participant_tasks_max` | 128 | 16-65536 | 0.2 |
@@ -184,6 +214,13 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    lets the run repair the installation. A changed digest also removes the receipt before the
    first change, so after a failed run that changed the intent the next run takes this closed
    path again; a failed run of an unchanged deployment, its audit included, keeps the receipt.
+   Every step after this decision (steps 3–11: drain through timers) runs inside a fail-closed
+   block: any failure removes the admission marker, writes the closed Polkit rule, keeps the
+   receipt as it is, and re-raises. The two closing steps are independent: the closed rule is
+   written even when the marker removal fails, and the play still fails. A host that becomes
+   unreachable inside the block is not rescued, so neither closing step runs: admission stays as
+   step 2 left it (closed when the intent changed or the audit failed, open otherwise) until the
+   next run.
 3. Runs `lab-selfservice-admin check --wait 300` when the administrator command exists. It waits
    at most 300 s for the registry lock, so running operations finish before anything changes;
    any failure stops the play. The installed release decides the command: `--wait` arrived in
@@ -232,10 +269,13 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    `lab-selfservice-admin policy check` on the candidate: a policy the service refuses is never
    installed, and the play stops before any account or group change. A `--check` run does not
    validate. With `lab_selfservice_manage_accounts` it then runs `lab-selfservice-admin
-   account-check USER UID` for every existing policy account, creates the group
-   `lab-selfservice` and the policy accounts and installs their keys (see Inputs). Last it sets
-   the exact membership of the `lab-selfservice` group (existing accounts with matching UIDs
-   only).
+   account-check USER UID` for every existing policy account, creates the groups
+   `lab-selfservice` and `lab-selfservice-accounts` and the policy accounts and installs their
+   keys (see Inputs). Next, `policy.yml` creates both groups (whether or not account management is
+   on), verifies bound UIDs, runs `lab-selfservice-admin account-check USER UID` for every policy
+   user regardless of `lab_selfservice_manage_enforcement`, and sets the exact membership of
+   `lab-selfservice` (enabled users) and `lab-selfservice-accounts` (all policy users, enabled or
+   disabled).
 7. Runs `lab-selfservice-admin migrate` on every installing run. It brings the registry to the
    schema of the installed release, with a backup, and reports a change only when a step ran;
    at the current schema it changes nothing. Every other command that opens the registry

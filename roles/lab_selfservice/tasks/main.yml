@@ -162,192 +162,225 @@
       {{ _lab_unchanged_audit.stderr }}
   when: (_lab_unchanged_audit.rc | default(0)) != 0
 
-# check --wait arrived in 0.3: an earlier release drains without a bound, as it always did, and a
-# contract 1 installation holds no manifest. The manifest path is the one payload file name the
-# role knows; remove these reads once no host runs a release before 0.3.
-- name: Inspect the manifest of the installed release
-  ansible.builtin.stat:
-    path: /opt/infralab-selfservice/release-manifest.json
-  register: _lab_installed_manifest_stat
-  when: _lab_admin_stat.stat.exists and not ansible_check_mode
+# Every failure after the admission decision (drain, preflight, install, policy, accounts,
+# migrate, enforcement, second check/verify-install, fapolicyd, second audit, network, timers)
+# closes admission and re-raises while keeping the receipt as it is.
+- name: Apply and verify deployment behind a fail-closed admission gate
+  block:
+    # check --wait arrived in 0.3: an earlier release drains without a bound, as it always did, and a
+    # contract 1 installation holds no manifest. The manifest path is the one payload file name the
+    # role knows; remove these reads once no host runs a release before 0.3.
+    - name: Inspect the manifest of the installed release
+      ansible.builtin.stat:
+        path: /opt/infralab-selfservice/release-manifest.json
+      register: _lab_installed_manifest_stat
+      when: _lab_admin_stat.stat.exists and not ansible_check_mode
 
-- name: Read the manifest of the installed release
-  ansible.builtin.slurp:
-    src: /opt/infralab-selfservice/release-manifest.json
-  register: _lab_installed_manifest
-  when: _lab_installed_manifest_stat.stat.exists | default(false)
+    - name: Read the manifest of the installed release
+      ansible.builtin.slurp:
+        src: /opt/infralab-selfservice/release-manifest.json
+      register: _lab_installed_manifest
+      when: _lab_installed_manifest_stat.stat.exists | default(false)
 
-- name: Require the release version of the installed manifest
-  ansible.builtin.assert:
-    that: >-
-      (_lab_installed_manifest.content | b64decode | from_json).service_version | default(none)
-      is match('[0-9]+[.][0-9]+[.][0-9]+$')
-    fail_msg: >-
-      /opt/infralab-selfservice/release-manifest.json names no service_version X.Y.Z:
-      {{ (_lab_installed_manifest.content | b64decode | from_json).service_version |
-         default('none') }}
-  when: _lab_installed_manifest.content is defined
+    - name: Require the release version of the installed manifest
+      ansible.builtin.assert:
+        that: >-
+          (_lab_installed_manifest.content | b64decode | from_json).service_version | default(none)
+          is match('[0-9]+[.][0-9]+[.][0-9]+$')
+        fail_msg: >-
+          /opt/infralab-selfservice/release-manifest.json names no service_version X.Y.Z:
+          {{ (_lab_installed_manifest.content | b64decode | from_json).service_version |
+             default('none') }}
+      when: _lab_installed_manifest.content is defined
 
-# The lock wait is bounded from 0.3; any failure stops the play.
-- name: Drain existing operations and check registry before runtime changes
-  ansible.builtin.command:
-    argv: >-
-      {{ ['/usr/local/sbin/lab-selfservice-admin', 'check'] + (['--wait', '300'] if
-         _lab_installed_manifest.content is defined and (_lab_installed_manifest.content |
-         b64decode | from_json).service_version is version('0.3', '>=') else []) }}
-  changed_when: false
-  when: _lab_admin_stat.stat.exists and not ansible_check_mode
+    # The lock wait is bounded from 0.3; any failure stops the play.
+    - name: Drain existing operations and check registry before runtime changes
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/local/sbin/lab-selfservice-admin', 'check'] + (['--wait', '300'] if
+             _lab_installed_manifest.content is defined and (_lab_installed_manifest.content |
+             b64decode | from_json).service_version is version('0.3', '>=') else []) }}
+      changed_when: false
+      when: _lab_admin_stat.stat.exists and not ansible_check_mode
 
-# Admission is closed and the receipt forgotten by now, and nothing below has changed the host
-# yet, so the copy holds the registry as the running release left it. The installed release must
-# know `backup` (0.5): an older administrator command would exit with a usage error. The first
-# upgrade to 0.5 therefore takes no automatic copy. An unchanged run changes nothing and takes
-# none, which keeps a second identical run at changed=0.
-# /var/backups belongs to no package on Rocky 9. The backup command and the nightly timer write
-# into the service's directory, so it exists before either runs. An existing /var/backups is
-# the site's: the role creates it only when absent and never resets its owner or mode.
-- name: Inspect /var/backups
-  ansible.builtin.stat:
-    path: /var/backups
-  register: _lab_backups_stat
-  when: lab_selfservice_install
+    # Admission is closed and the receipt forgotten by now, and nothing below has changed the host
+    # yet, so the copy holds the registry as the running release left it. The installed release must
+    # know `backup` (0.5): an older administrator command would exit with a usage error. The first
+    # upgrade to 0.5 therefore takes no automatic copy. An unchanged run changes nothing and takes
+    # none, which keeps a second identical run at changed=0.
+    # /var/backups belongs to no package on Rocky 9. The backup command and the nightly timer write
+    # into the service's directory, so it exists before either runs. An existing /var/backups is
+    # the site's: the role creates it only when absent and never resets its owner or mode.
+    - name: Inspect /var/backups
+      ansible.builtin.stat:
+        path: /var/backups
+      register: _lab_backups_stat
+      when: lab_selfservice_install
 
-- name: Create /var/backups when it is absent
-  ansible.builtin.file:
-    path: /var/backups
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-  when: lab_selfservice_install and not _lab_backups_stat.stat.exists
+    - name: Create /var/backups when it is absent
+      ansible.builtin.file:
+        path: /var/backups
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: lab_selfservice_install and not _lab_backups_stat.stat.exists
 
-- name: Create the registry backup directory
-  ansible.builtin.file:
-    path: /var/backups/infralab-selfservice
-    state: directory
-    owner: root
-    group: root
-    mode: '0700'
-  when: lab_selfservice_install
+    - name: Create the registry backup directory
+      ansible.builtin.file:
+        path: /var/backups/infralab-selfservice
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      when: lab_selfservice_install
 
-- name: Inspect the registry before the update
-  ansible.builtin.stat:
-    path: /var/lib/infralab-selfservice/state.sqlite3
-  register: _lab_registry_stat
-  when: _lab_admin_stat.stat.exists and not ansible_check_mode
+    - name: Inspect the registry before the update
+      ansible.builtin.stat:
+        path: /var/lib/infralab-selfservice/state.sqlite3
+      register: _lab_registry_stat
+      when: _lab_admin_stat.stat.exists and not ansible_check_mode
 
-- name: Back up the registry before a changed deployment
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/lab-selfservice-admin, backup]
-  register: _lab_pre_update_backup
-  changed_when: (_lab_pre_update_backup.stdout | from_json).status == 'complete'
-  when: >-
-    _lab_deployment_changed | bool and not ansible_check_mode and
-    _lab_admin_stat.stat.exists and (_lab_registry_stat.stat.exists | default(false)) and
-    _lab_installed_manifest.content is defined and
-    (_lab_installed_manifest.content | b64decode | from_json).service_version is
-    version('0.5', '>=')
+    - name: Back up the registry before a changed deployment
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, backup]
+      register: _lab_pre_update_backup
+      changed_when: (_lab_pre_update_backup.stdout | from_json).status == 'complete'
+      when: >-
+        _lab_deployment_changed | bool and not ansible_check_mode and
+        _lab_admin_stat.stat.exists and (_lab_registry_stat.stat.exists | default(false)) and
+        _lab_installed_manifest.content is defined and
+        (_lab_installed_manifest.content | b64decode | from_json).service_version is
+        version('0.5', '>=')
 
-- name: Validate prepared host prerequisites
-  ansible.builtin.include_tasks: preflight.yml
-  when: lab_selfservice_install
+    - name: Validate prepared host prerequisites
+      ansible.builtin.include_tasks: preflight.yml
+      when: lab_selfservice_install
 
-- name: Install trusted deployment
-  ansible.builtin.include_tasks: install.yml
-  when: lab_selfservice_install
+    - name: Install trusted deployment
+      ansible.builtin.include_tasks: install.yml
+      when: lab_selfservice_install
 
-# Every lab-selfservice-admin command reads the settings, enforcement's account check included.
-- name: Install administrator settings before the next administrator command
-  ansible.builtin.template:
-    src: settings.json.j2
-    dest: /etc/infralab-selfservice/settings.json
-    owner: root
-    group: root
-    mode: '0600'
-  when: lab_selfservice_install
+    # Every lab-selfservice-admin command reads the settings, enforcement's account check included.
+    - name: Install administrator settings before the next administrator command
+      ansible.builtin.template:
+        src: settings.json.j2
+        dest: /etc/infralab-selfservice/settings.json
+        owner: root
+        group: root
+        mode: '0600'
+      when: lab_selfservice_install
 
-# The service refuses a candidate before it replaces policy.json and before any account or group
-# change: policy check reads the settings installed above and the registry without the lock.
-# Check mode runs no validate.
-- name: Install the explicit policy without generating credentials
-  ansible.builtin.template:
-    src: policy.json.j2
-    dest: /etc/infralab-selfservice/policy.json
-    owner: root
-    group: root
-    mode: '0600'
-    validate: /usr/local/sbin/lab-selfservice-admin policy check %s
-  when: lab_selfservice_install
+    # The service refuses a candidate before it replaces policy.json and before any account or group
+    # change: policy check reads the settings installed above and the registry without the lock.
+    # Check mode runs no validate.
+    - name: Install the explicit policy without generating credentials
+      ansible.builtin.template:
+        src: policy.json.j2
+        dest: /etc/infralab-selfservice/policy.json
+        owner: root
+        group: root
+        mode: '0600'
+        validate: /usr/local/sbin/lab-selfservice-admin policy check %s
+      when: lab_selfservice_install
 
-# Accounts exist before policy.yml looks them up and sets the group membership.
-- name: Create or complete the participant accounts
-  ansible.builtin.include_tasks: accounts.yml
-  when: lab_selfservice_install and lab_selfservice_manage_accounts
+    # Accounts exist before policy.yml looks them up and sets the group membership.
+    - name: Create or complete the participant accounts
+      ansible.builtin.include_tasks: accounts.yml
+      when: lab_selfservice_install and lab_selfservice_manage_accounts
 
-- name: Set the group membership of the installed policy
-  ansible.builtin.include_tasks: policy.yml
-  when: lab_selfservice_install
+    - name: Set the group membership of the installed policy
+      ansible.builtin.include_tasks: policy.yml
+      when: lab_selfservice_install
 
-# Every other command that opens the registry refuses an older schema. migrate reads the
-# installed policy like every administrator command, so on a fresh host it can run only now.
-- name: Migrate the registry to the schema of the installed release
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/lab-selfservice-admin, migrate]
-  register: _lab_migration
-  changed_when: >-
-    _lab_migration.rc == 0 and
-    (_lab_migration.stdout | from_json)['from'] != (_lab_migration.stdout | from_json)['to']
-  when: lab_selfservice_install and not ansible_check_mode
+    # Every other command that opens the registry refuses an older schema. migrate reads the
+    # installed policy like every administrator command, so on a fresh host it can run only now.
+    - name: Migrate the registry to the schema of the installed release
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, migrate]
+      register: _lab_migration
+      changed_when: >-
+        _lab_migration.rc == 0 and
+        (_lab_migration.stdout | from_json)['from'] != (_lab_migration.stdout | from_json)['to']
+      when: lab_selfservice_install and not ansible_check_mode
 
-- name: Apply and check participant enforcement
-  ansible.builtin.include_tasks: enforcement.yml
-  when: lab_selfservice_install
+    - name: Apply and check participant enforcement
+      ansible.builtin.include_tasks: enforcement.yml
+      when: lab_selfservice_install
 
-- name: Check the migrated registry
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/lab-selfservice-admin, check, --wait, '300']
-  changed_when: false
-  when: lab_selfservice_install and not ansible_check_mode
+    - name: Check the migrated registry
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, check, --wait, '300']
+      changed_when: false
+      when: lab_selfservice_install and not ansible_check_mode
 
-# The runtime audit accepts unlisted files left in the trees; only the manifest comparison does not.
-- name: Require the installed release to equal its manifest
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/lab-selfservice-admin, verify-install]
-  changed_when: false
-  when: lab_selfservice_install and not ansible_check_mode
+    # The runtime audit accepts unlisted files left in the trees; only the manifest comparison does not.
+    - name: Require the installed release to equal its manifest
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, verify-install]
+      changed_when: false
+      when: lab_selfservice_install and not ansible_check_mode
 
-# After verify-install, so the trust list is built from the release the manifest describes.
-- name: Restrict participants to trusted programs with fapolicyd
-  ansible.builtin.include_tasks: fapolicyd.yml
-  when: lab_selfservice_install and lab_selfservice_manage_fapolicyd and not ansible_check_mode
+    # After verify-install, so the trust list is built from the release the manifest describes.
+    - name: Restrict participants to trusted programs with fapolicyd
+      ansible.builtin.include_tasks: fapolicyd.yml
+      when: lab_selfservice_install and lab_selfservice_manage_fapolicyd and not ansible_check_mode
 
-- name: Remove the fapolicyd restriction of this role when the switch is off
-  ansible.builtin.include_tasks: fapolicyd_off.yml
-  when: not lab_selfservice_manage_fapolicyd
+    - name: Remove the fapolicyd restriction of this role when the switch is off
+      ansible.builtin.include_tasks: fapolicyd_off.yml
+      when: not lab_selfservice_manage_fapolicyd
 
-- name: Audit runtime and participant access before activation
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/lab-selfservice-admin, audit, --deployment]
-  changed_when: false
-  when: lab_selfservice_enabled and not ansible_check_mode
+    - name: Audit runtime and participant access before activation
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, audit, --deployment]
+      changed_when: false
+      when: lab_selfservice_enabled and not ansible_check_mode
 
-- name: Install or verify guest management protection
-  ansible.builtin.include_tasks: network.yml
-  when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
+    - name: Install or verify guest management protection
+      ansible.builtin.include_tasks: network.yml
+      when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
 
-# The units come with the release (install.yml reloads systemd). Check mode may run on a host
-# that does not have them yet.
-- name: Enable or disable the backup and drift audit timers
-  ansible.builtin.systemd_service:
-    name: "{{ item.unit }}"
-    enabled: "{{ item.enabled }}"
-    state: "{{ 'started' if item.enabled else 'stopped' }}"
-  loop:
-    - unit: infralab-selfservice-backup.timer
-      enabled: "{{ lab_selfservice_backup_timer }}"
-    - unit: infralab-selfservice-audit.timer
-      enabled: "{{ lab_selfservice_audit_timer }}"
-  when: lab_selfservice_install and not ansible_check_mode
+    # The units come with the release (install.yml reloads systemd). Check mode may run on a host
+    # that does not have them yet.
+    - name: Enable or disable the backup and drift audit timers
+      ansible.builtin.systemd_service:
+        name: "{{ item.unit }}"
+        enabled: "{{ item.enabled }}"
+        state: "{{ 'started' if item.enabled else 'stopped' }}"
+      loop:
+        - unit: infralab-selfservice-backup.timer
+          enabled: "{{ lab_selfservice_backup_timer }}"
+        - unit: infralab-selfservice-audit.timer
+          enabled: "{{ lab_selfservice_audit_timer }}"
+      when: lab_selfservice_install and not ansible_check_mode
+  rescue:
+    # Independent steps: the closed rule is written even when the marker removal fails (the play
+    # then fails there). A host that becomes unreachable inside the block is never rescued.
+    - name: Close admission after a failed deployment step
+      block:
+        - name: Remove admission marker after a failed deployment step
+          ansible.builtin.file:
+            path: /etc/infralab-selfservice/enabled
+            state: absent
+          when: not ansible_check_mode
+      always:
+        - name: Close the self-service action after a failed deployment step
+          ansible.builtin.template:
+            src: access.rules.j2
+            dest: /etc/polkit-1/rules.d/50-infralab-selfservice.rules
+            owner: root
+            group: root
+            mode: '0644'
+          vars:
+            _lab_gate_enabled: false
+          when: not ansible_check_mode
+
+    - name: Stop after closing admission on a failed deployment step
+      ansible.builtin.fail:
+        msg: >-
+          Deployment failed at '{{ ansible_failed_task.name | default('unknown task') }}', so
+          admission is closed:
+          {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default(ansible_failed_result.stdout | default('see task output above'))) }}
 
 - name: Record the fully checked deployment intent
   ansible.builtin.copy:

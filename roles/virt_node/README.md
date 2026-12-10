@@ -34,5 +34,7 @@ polkit acl tar` (`xorriso` provides `/usr/bin/genisoimage`; `tar` unpacks the se
 release).
 
 A pool `device` may be a symlink such as `/dev/mapper/<vg>-<lv>` or `/dev/disk/by-id/...`; the
-role follows it and requires a block device. An LV that the installer already formatted xfs and
-mounted on the class root is kept as it is (`force: false`).
+role follows it and requires a block device. When the pool root is already a mountpoint, its
+mounted source must resolve to the same block device (same major:minor) as the configured `device`,
+otherwise the role refuses before formatting or changing `/etc/fstab`. An LV that the installer
+already formatted xfs and mounted on the class root is kept as it is (`force: false`).

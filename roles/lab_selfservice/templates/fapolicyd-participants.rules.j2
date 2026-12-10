@@ -1,21 +1,26 @@
-# Managed by the lab_selfservice role. Members of the participant group lab-selfservice
-# (GID {{ _lab_fapolicyd_gid }}, also as a supplementary group) cannot run their own files (./x, ld.so ./x,
-# untrusted shared libraries) and cannot hand script files of the recognised language types to an
-# interpreter (python3 x.py, bash x.sh, perl x.pl). Trusted are RPM packages and the public client
-# listed in trust.d/infralab-selfservice. This raises the bar; it is not a boundary. Still open:
-# code given to a trusted interpreter with -c or on stdin, text without a shebang, native code
-# written to memory (memfd) and executed, and input types outside the language set such as zip
-# archives. Only processes holding the group are restricted: root, administrators, Ansible, libvirt
-# and QEMU and the executor behind pkexec are not, because every deny below is scoped to the
-# group's GID. The last rule allows everything else.
-deny_log perm=any gid={{ _lab_fapolicyd_gid }} pattern=ld_so : all
-deny_log perm=any gid={{ _lab_fapolicyd_gid }} : ftype=application/x-bad-elf
-allow perm=open gid={{ _lab_fapolicyd_gid }} : ftype=application/x-sharedlib trust=1
-deny_log perm=open gid={{ _lab_fapolicyd_gid }} : ftype=application/x-sharedlib
-allow perm=execute gid={{ _lab_fapolicyd_gid }} : trust=1
-deny_log perm=execute gid={{ _lab_fapolicyd_gid }} : all
-allow perm=open gid={{ _lab_fapolicyd_gid }} : ftype=%languages trust=1
-deny_log perm=any gid={{ _lab_fapolicyd_gid }} : ftype=%languages
-allow perm=open gid={{ _lab_fapolicyd_gid }} : ftype=text/x-shellscript trust=1
-deny_log perm=any gid={{ _lab_fapolicyd_gid }} : ftype=text/x-shellscript
+# Managed by the lab_selfservice role. Members of the participant restriction group
+# lab-selfservice-accounts (every policy user, enabled or disabled) and of the admission group
+# lab-selfservice (GIDs {{ _lab_fapolicyd_gids | join(', ') }}, also as a supplementary group)
+# cannot run their own files (./x, ld.so ./x, untrusted shared libraries) and cannot hand script
+# files of the recognised language types to an interpreter (python3 x.py, bash x.sh, perl x.pl).
+# The admission group is named because a process keeps the groups of its login: one started before
+# a host moved to the two-group model holds only that group until its session ends. Trusted are
+# RPM packages and the public client listed in trust.d/infralab-selfservice. This raises the bar;
+# it is not a boundary. Still open: code given to a trusted interpreter with -c or on stdin, text
+# without a shebang, native code written to memory (memfd) and executed, and input types outside
+# the language set such as zip archives. Only processes holding one of the groups are restricted:
+# root, administrators, Ansible, libvirt and QEMU and the executor behind pkexec are not, because
+# every deny below is scoped to one of the two GIDs. The last rule allows everything else.
+{% for gid in _lab_fapolicyd_gids %}
+deny_log perm=any gid={{ gid }} pattern=ld_so : all
+deny_log perm=any gid={{ gid }} : ftype=application/x-bad-elf
+allow perm=open gid={{ gid }} : ftype=application/x-sharedlib trust=1
+deny_log perm=open gid={{ gid }} : ftype=application/x-sharedlib
+allow perm=execute gid={{ gid }} : trust=1
+deny_log perm=execute gid={{ gid }} : all
+allow perm=open gid={{ gid }} : ftype=%languages trust=1
+deny_log perm=any gid={{ gid }} : ftype=%languages
+allow perm=open gid={{ gid }} : ftype=text/x-shellscript trust=1
+deny_log perm=any gid={{ gid }} : ftype=text/x-shellscript
+{% endfor %}
 allow perm=any all : all

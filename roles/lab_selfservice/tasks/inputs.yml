@@ -29,20 +29,29 @@
   loop_control:
     label: '{{ item.username }}'
 
-- name: Refuse protected accounts, unknown key owners and UIDs outside 1000-59999
+- name: Refuse protected accounts in the policy
   ansible.builtin.assert:
     that:
+      - lab_selfservice_protected_accounts | default([]) is sequence
+      - lab_selfservice_protected_accounts | default([]) is not string
+      - lab_selfservice_protected_accounts | default([]) is not mapping
       - >-
         lab_selfservice_policy.users | map(attribute='username') | list
-        | intersect(lab_selfservice_protected_accounts) | length == 0
+        | intersect(lab_selfservice_protected_accounts | default([])) | length == 0
+    fail_msg: >-
+      Policy refuses any username in lab_selfservice_protected_accounts
+      ({{ lab_selfservice_protected_accounts | default([]) }}).
+
+- name: Refuse unknown account key owners and UIDs outside 1000-59999
+  ansible.builtin.assert:
+    that:
       - >-
         lab_selfservice_account_keys | dict2items | map(attribute='key') | list
         | difference(lab_selfservice_policy.users | map(attribute='username') | list) | length == 0
       - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('ge', 1000) | list | length == 0
       - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('le', 59999) | list | length == 0
     fail_msg: >-
-      lab_selfservice_manage_accounts refuses a policy username in
-      lab_selfservice_protected_accounts {{ lab_selfservice_protected_accounts }}, a key for a user missing from the policy
+      lab_selfservice_manage_accounts refuses a key for a user missing from the policy
       ({{ lab_selfservice_account_keys.keys() | list }}) and a UID outside 1000-59999.
   when: lab_selfservice_manage_accounts
 
@@ -84,6 +93,7 @@
       command_timeout_seconds: [10, 3600]
       provision_timeout_seconds: [60, 7200]
       stop_timeout_seconds: [10, 900]
+      guest_agent_timeout_seconds: [10, 900]
       participant_cpu_quota_percent: [10, 6400]
       participant_memory_max_mib: [128, 1048576]
       participant_tasks_max: [16, 65536]

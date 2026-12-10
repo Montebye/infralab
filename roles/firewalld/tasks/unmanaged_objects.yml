@@ -12,8 +12,51 @@
   ansible.builtin.set_fact:
     __firewalld_active_zones: "{{ __firewalld_info['collected_zones'] | list }}"
 
-# Every service of a zone counts as unmanaged unless firewalld_services declares it, so a cleanup
-# with an incomplete list would cut the administrators' access. Refuse before any change.
+# Every service, port and rich rule of a zone counts as unmanaged unless the inventory declares
+# it, so a cleanup with an incomplete list would cut the administrators' SSH access. Read the
+# host's effective sshd ports and refuse before opening maintenance or changing anything.
+- name: Read effective sshd settings before firewalld cleanup
+  ansible.builtin.command:
+    argv: ["{{ firewalld_sshd_binary }}", "-T"]
+  register: __firewalld_sshd_effective
+  changed_when: false
+  check_mode: false
+  when: firewalld_unmanaged_objects_clean | bool
+
+- name: Collect protected SSH ports for the firewalld cleanup guard
+  ansible.builtin.set_fact:
+    __firewalld_protected_ssh_ports: >-
+      {%- set ports = [22] -%}
+      {%- if ansible_port is defined and (ansible_port | string) is match('^[0-9]+$') -%}
+      {%- set _ = ports.append(ansible_port | int) -%}
+      {%- endif -%}
+      {%- for p in firewalld_ssh_ports | default([]) -%}
+      {%- if (p | string) is match('^[0-9]+$') -%}
+      {%- set _ = ports.append(p | int) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if init_hardening_sshd_settings is defined and init_hardening_sshd_settings is mapping -%}
+      {%- for key, val in init_hardening_sshd_settings.items() -%}
+      {%- if (key | lower) == 'port' -%}
+      {%- set cfg_ports = val if (val is sequence and val is not string) else [val] -%}
+      {%- for p in cfg_ports -%}
+      {%- if (p | string) is match('^[0-9]+$') -%}
+      {%- set _ = ports.append(p | int) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- for match in __firewalld_sshd_effective.stdout | regex_findall('^port ([0-9]+)$', multiline=True) -%}
+      {%- set _ = ports.append(match | int) -%}
+      {%- endfor -%}
+      {#- ListenAddress host:port binds sshd to that port while sshd -T still prints port 22. -#}
+      {%- for match in __firewalld_sshd_effective.stdout | regex_findall('^listenaddress \\S*:([0-9]+)(?:\\s|$)', multiline=True) -%}
+      {%- set _ = ports.append(match | int) -%}
+      {%- endfor -%}
+      {{ ports | unique | sort | to_json }}
+  when: firewalld_unmanaged_objects_clean | bool
+
 - name: Find the zones whose ssh service the cleanup would remove
   ansible.builtin.set_fact:
     __firewalld_ssh_removed_zones: >-
@@ -27,15 +70,120 @@
       {{ found | to_json }}
   when: firewalld_unmanaged_objects_clean | bool
 
+- name: List the services the cleanup would remove
+  ansible.builtin.set_fact:
+    __firewalld_removed_services: >-
+      {%- set found = [] -%}
+      {%- for zone in __firewalld_active_zones -%}
+      {%- for service in __firewalld_zones[zone]['services'] -%}
+      {%- if (firewalld_services | selectattr('zone', 'equalto', zone) | selectattr('name', 'equalto', service) | list | length) == 0 -%}
+      {%- set _ = found.append({'zone': zone, 'service': service}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | to_json }}
+  when: firewalld_unmanaged_objects_clean | bool
+
+# A service under another name (ssh-mgmt, idrac-ssh) can carry the sshd port. Read-only; a service
+# whose definition cannot be read stops the cleanup.
+- name: Read the ports of the services the cleanup would remove
+  ansible.builtin.command:
+    argv: ["{{ firewalld_cmd_binary }}", --permanent, "--service={{ item }}", --get-ports]
+  loop: >-
+    {{ __firewalld_removed_services | default('[]') | from_json | map(attribute='service')
+       | reject('equalto', 'ssh') | unique | sort | list }}
+  register: __firewalld_removed_service_ports
+  changed_when: false
+  check_mode: false
+  when: firewalld_unmanaged_objects_clean | bool
+
+- name: Find the SSH ports and rich rules the cleanup would remove
+  ansible.builtin.set_fact:
+    __firewalld_ssh_removed_ports: >-
+      {%- set ssh_ports = __firewalld_protected_ssh_ports | from_json -%}
+      {%- set found = [] -%}
+      {%- for zone in __firewalld_active_zones -%}
+      {%- set declared = firewalld_ports | selectattr('zone', 'equalto', zone) | map(attribute='port') | list -%}
+      {%- for entry in __firewalld_zones[zone]['ports'] -%}
+      {%- set spec = entry | join('/') -%}
+      {%- if spec not in declared and (entry[1] | lower) == 'tcp' and (entry[0] | string) is match('^[0-9]+(-[0-9]+)?$') -%}
+      {%- set parts = (entry[0] | string).split('-') -%}
+      {%- set lo = parts[0] | int -%}
+      {%- set hi = (parts[1] if parts | length > 1 else parts[0]) | int -%}
+      {%- if ssh_ports | select('ge', lo) | select('le', hi) | list | length > 0 -%}
+      {%- set _ = found.append(zone ~ ': ' ~ spec) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | to_json }}
+    __firewalld_ssh_removed_services: >-
+      {%- set ssh_ports = __firewalld_protected_ssh_ports | from_json -%}
+      {%- set ports_of = __firewalld_removed_service_ports.results | items2dict(key_name='item', value_name='stdout') -%}
+      {%- set found = [] -%}
+      {%- for entry in __firewalld_removed_services | from_json -%}
+      {%- for spec in ports_of.get(entry.service, '').split() -%}
+      {%- set parts = spec.split('/') -%}
+      {%- if parts | length == 2 and (parts[1] | lower) == 'tcp' and parts[0] is match('^[0-9]+(-[0-9]+)?$') -%}
+      {%- set bounds = parts[0].split('-') -%}
+      {%- set lo = bounds[0] | int -%}
+      {%- set hi = (bounds[1] if bounds | length > 1 else bounds[0]) | int -%}
+      {%- if ssh_ports | select('ge', lo) | select('le', hi) | list | length > 0 -%}
+      {%- set _ = found.append(entry.zone ~ ': ' ~ entry.service ~ ' (' ~ spec ~ ')') -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | to_json }}
+    __firewalld_ssh_removed_rich_rules: >-
+      {%- set ssh_ports = __firewalld_protected_ssh_ports | from_json -%}
+      {%- set found = [] -%}
+      {%- for zone in __firewalld_active_zones -%}
+      {%- set declared = firewalld_rich_rules | selectattr('zone', 'equalto', zone) | map(attribute='rule') | list -%}
+      {%- for rule in __firewalld_zones[zone]['rich_rules'] -%}
+      {%- if rule not in declared -%}
+      {%- set is_ssh_service = rule is regex('service\\s+name=[\'"]?ssh[\'"]?(?:\\s|$)') -%}
+      {#- An accept rule without a service, port, protocol, ICMP, forward, source-port or masquerade
+          element admits every port of its source, SSH included. Quoted values are blanked first. -#}
+      {%- set bare = rule | regex_replace('"[^"]*"|\'[^\']*\'', '""') -%}
+      {%- set is_open_accept = bare is regex('(?:^|\\s)accept(?:\\s|$)')
+          and not (bare is regex('(?:^|\\s)(?:service|port|protocol|icmp-block|icmp-type|forward-port|source-port|masquerade)(?:\\s|$)')) -%}
+      {%- set is_udp = rule is regex('protocol=[\'"]?udp[\'"]?(?:\\s|$)', ignorecase=True) -%}
+      {%- set ns = namespace(matches_port=false) -%}
+      {%- if not is_udp -%}
+      {%- for spec in rule | regex_findall('(?<![-\\w])port=[\'"]?([0-9]+(?:-[0-9]+)?)[\'"]?') -%}
+      {%- set parts = spec.split('-') -%}
+      {%- set lo = parts[0] | int -%}
+      {%- set hi = (parts[1] if parts | length > 1 else parts[0]) | int -%}
+      {%- if ssh_ports | select('ge', lo) | select('le', hi) | list | length > 0 -%}
+      {%- set ns.matches_port = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- if is_ssh_service or is_open_accept or ns.matches_port -%}
+      {%- set _ = found.append(zone ~ ': ' ~ rule) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | to_json }}
+  when: firewalld_unmanaged_objects_clean | bool
+
 - name: Refuse a cleanup that would remove ssh from a zone
   ansible.builtin.assert:
     that:
       - (__firewalld_ssh_removed_zones | from_json) | length == 0
+      - (__firewalld_ssh_removed_ports | from_json) | length == 0
+      - (__firewalld_ssh_removed_services | from_json) | length == 0
+      - (__firewalld_ssh_removed_rich_rules | from_json) | length == 0
     fail_msg: >-
-      firewalld_unmanaged_objects_clean would remove the ssh service from the zone(s)
-      {{ (__firewalld_ssh_removed_zones | from_json) | join(', ') }}, which would cut the
-      administrators' access. Declare {name: ssh, zone: <zone>} in firewalld_services for each of
-      them and run again; nothing was changed.
+      firewalld_unmanaged_objects_clean would remove SSH access (protected ports
+      {{ __firewalld_protected_ssh_ports | from_json }}): ssh service in zones
+      {{ __firewalld_ssh_removed_zones | from_json }}, ports
+      {{ __firewalld_ssh_removed_ports | from_json }}, services carrying them
+      {{ __firewalld_ssh_removed_services | from_json }}, rich rules
+      {{ __firewalld_ssh_removed_rich_rules | from_json }}. Declare them in firewalld_services,
+      firewalld_ports or firewalld_rich_rules and run again; nothing was changed.
     quiet: true
   when: firewalld_unmanaged_objects_clean | bool
 

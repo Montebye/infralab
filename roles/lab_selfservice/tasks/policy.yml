@@ -1,9 +1,12 @@
 ---
-- name: Create the dedicated authorization group
+- name: Create the dedicated authorization and restriction groups
   ansible.builtin.group:
-    name: lab-selfservice
+    name: '{{ item }}'
     system: true
     state: present
+  loop:
+    - lab-selfservice
+    - lab-selfservice-accounts
 
 - name: Look up existing policy accounts without creating users
   ansible.builtin.getent:
@@ -24,6 +27,21 @@
   loop_control:
     label: '{{ item.item.username }}'
 
+# Runs unconditionally before gpasswd regardless of lab_selfservice_manage_enforcement, so an
+# administrator mistakenly listed in the policy never joins lab-selfservice or the restriction
+# group lab-selfservice-accounts.
+- name: Refuse privileged policy accounts before changing group membership
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/lab-selfservice-admin
+      - account-check
+      - '{{ item.username }}'
+      - '{{ item.uid | string }}'
+  loop: '{{ lab_selfservice_policy.users }}'
+  loop_control:
+    label: '{{ item.username }}'
+  changed_when: false
+
 - name: Read the dedicated authorization group
   ansible.builtin.getent:
     database: group
@@ -39,4 +57,21 @@
   when: >-
     (ansible_facts.getent_group['lab-selfservice'][2].split(',') | reject('equalto', '') | sort | list) !=
     (lab_selfservice_policy.users | selectattr('enabled') | map(attribute='username') | sort | list)
+  changed_when: true
+
+- name: Read the participant restriction group
+  ansible.builtin.getent:
+    database: group
+    key: lab-selfservice-accounts
+
+- name: Set exact membership of the participant restriction group
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/gpasswd
+      - -M
+      - '{{ lab_selfservice_policy.users | map(attribute="username") | sort | join(",") }}'
+      - lab-selfservice-accounts
+  when: >-
+    (ansible_facts.getent_group['lab-selfservice-accounts'][2].split(',') | reject('equalto', '') | sort | list) !=
+    (lab_selfservice_policy.users | map(attribute='username') | sort | list)
   changed_when: true

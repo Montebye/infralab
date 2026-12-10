@@ -33,3 +33,7 @@ firewalld_services_absent: []
 #    zone: "public"
 
 firewalld_selfservice_admin: /usr/local/sbin/lab-selfservice-admin
+firewalld_sshd_binary: /usr/sbin/sshd
+# Read-only, before a cleanup: the ports of each service it would remove.
+firewalld_cmd_binary: /usr/bin/firewall-cmd
+firewalld_ssh_ports: []

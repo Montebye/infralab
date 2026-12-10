@@ -19,8 +19,9 @@ lab_selfservice_required_protected_networks: []
 lab_selfservice_manage_accounts: false
 # Participants cannot run their own files or hand script files of the recognised language types to
 # an interpreter (fapolicyd; tasks/fapolicyd.yml). This raises the bar; it is not a boundary: -c and
-# stdin of trusted interpreters, memfd and zip input stay open. Only processes holding the group are
-# restricted: root, administrators and Ansible are not, because every deny is scoped to its GID.
+# stdin of trusted interpreters, memfd and zip input stay open. Only processes holding the
+# restriction group lab-selfservice-accounts (all policy users, enabled or disabled) are restricted:
+# root, administrators and Ansible are not, because every deny is scoped to its GID.
 lab_selfservice_manage_fapolicyd: false
 lab_selfservice_account_keys: {}
 lab_selfservice_protected_accounts: []

@@ -1,19 +1,27 @@
 ---
 # Participants cannot run their own files and cannot hand script files of the recognised language
 # types to an interpreter (fapolicyd): trusted are programs from RPM packages and the public client
-# of the installed release. Every deny names the GID of lab-selfservice, so only processes that
-# hold that group are restricted: root, administrators, libvirt and QEMU and the executor behind
-# pkexec are not. Ansible tasks that run as a participant (become_user) are restricted, so they
-# are pipelined (tasks/accounts.yml). Code given to an interpreter on its command line or stdin,
-# from memory or from an archive is not covered (README). fapolicyd fails open: while it is
-# stopped, every access is allowed. A reload a run did not finish is kept as a marker and sent by
-# the next run.
+# of the installed release. Every deny names the GID of lab-selfservice-accounts (all policy users,
+# enabled or disabled), so only processes that hold that group are restricted: root,
+# administrators, libvirt and QEMU and the executor behind pkexec are not. Ansible tasks that run
+# as a participant (become_user) are restricted, so they are pipelined (tasks/accounts.yml). Code
+# given to an interpreter on its command line or stdin, from memory or from an archive is not
+# covered (README). fapolicyd fails open: while it is stopped, every access is allowed. A reload a
+# run did not finish is kept as a marker and sent by the next run.
+# The admission group lab-selfservice is denied the same: a process keeps the groups of its login,
+# so one started before a host moved to the two-group model holds only that group.
 
-- name: Read the participant group for the fapolicyd rules
+- name: Read the participant restriction group for the fapolicyd rules
+  ansible.builtin.getent:
+    database: group
+    key: lab-selfservice-accounts
+  register: _lab_fapolicyd_group
+
+- name: Read the admission group for the fapolicyd rules
   ansible.builtin.getent:
     database: group
     key: lab-selfservice
-  register: _lab_fapolicyd_group
+  register: _lab_fapolicyd_admission_group
 
 - name: Read the account Ansible connects as
   ansible.builtin.getent:
@@ -21,9 +29,11 @@
     key: "{{ ansible_facts['env']['SUDO_USER'] | default(ansible_facts['user_id']) }}"
   register: _lab_fapolicyd_connecting
 
-- name: Name the participant GID
+- name: Name the participant GIDs
   ansible.builtin.set_fact:
-    _lab_fapolicyd_gid: "{{ _lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice'][1] }}"
+    _lab_fapolicyd_gids:
+      - "{{ _lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice-accounts'][1] }}"
+      - "{{ _lab_fapolicyd_admission_group.ansible_facts.getent_group['lab-selfservice'][1] }}"
 
 # The rules deny by group; a group that root or the connecting account belongs to would stop the
 # administrators and this play.
@@ -31,18 +41,63 @@
   vars:
     _lab_fapolicyd_user: "{{ _lab_fapolicyd_connecting.ansible_facts.getent_passwd | first }}"
     _lab_fapolicyd_members: >-
-      {{ _lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice'][2].split(',') | reject('equalto', '') | list }}
+      {{ (_lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice-accounts'][2].split(',')
+          + _lab_fapolicyd_admission_group.ansible_facts.getent_group['lab-selfservice'][2].split(','))
+         | reject('equalto', '') | unique | list }}
   ansible.builtin.assert:
     that:
-      - _lab_fapolicyd_gid is match('^[1-9][0-9]*$')
+      - _lab_fapolicyd_gids | reject('match', '^[1-9][0-9]*$') | list | length == 0
       - _lab_fapolicyd_user not in _lab_fapolicyd_members
-      - _lab_fapolicyd_connecting.ansible_facts.getent_passwd[_lab_fapolicyd_user][2] != _lab_fapolicyd_gid
+      - _lab_fapolicyd_connecting.ansible_facts.getent_passwd[_lab_fapolicyd_user][2] not in _lab_fapolicyd_gids
     fail_msg: >-
-      fapolicyd refused: lab-selfservice has GID '{{ _lab_fapolicyd_gid }}' and members
-      {{ _lab_fapolicyd_members }}; the account Ansible connects as ('{{ _lab_fapolicyd_user }}')
-      would be restricted with the participants. The group must have a GID above 0 and must not
-      contain the connecting account, as a member or as its primary group.
+      fapolicyd refused: lab-selfservice-accounts and lab-selfservice have GIDs
+      {{ _lab_fapolicyd_gids }} and members {{ _lab_fapolicyd_members }}; the account Ansible
+      connects as ('{{ _lab_fapolicyd_user }}') would be restricted with the participants. Both
+      groups must have a GID above 0 and must not contain the connecting account, as a member or
+      as its primary group.
     quiet: true
+
+- name: Read local accounts to check every member of the participant groups
+  ansible.builtin.getent:
+    database: passwd
+  register: _lab_fapolicyd_passwd
+
+- name: List every account holding a participant group
+  ansible.builtin.set_fact:
+    _lab_fapolicyd_restricted: >-
+      {%- set accounts = (_lab_fapolicyd_group.ansible_facts.getent_group['lab-selfservice-accounts'][2].split(',')
+          + _lab_fapolicyd_admission_group.ansible_facts.getent_group['lab-selfservice'][2].split(','))
+          | reject('equalto', '') | list -%}
+      {%- for name, entry in _lab_fapolicyd_passwd.ansible_facts.getent_passwd.items() -%}
+      {%- if (entry[2] | string) in (_lab_fapolicyd_gids | map('string') | list) and name not in accounts -%}
+      {%- set _ = accounts.append(name) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ accounts | unique | sort | to_json }}
+
+- name: Refuse fapolicyd when any member of the restriction group is protected or malformed
+  ansible.builtin.assert:
+    that:
+      - >-
+        (_lab_fapolicyd_restricted | from_json)
+        | intersect(lab_selfservice_protected_accounts | default([])) | length == 0
+      - >-
+        (_lab_fapolicyd_restricted | from_json)
+        | reject('match', '^[A-Za-z_][A-Za-z0-9._-]{0,31}\$?\Z') | list | length == 0
+    fail_msg: >-
+      fapolicyd refused: lab-selfservice-accounts or lab-selfservice holds a protected or malformed
+      account: {{ _lab_fapolicyd_restricted | from_json }}.
+    quiet: true
+
+- name: Refuse fapolicyd when any member of the restriction group fails account-check
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/lab-selfservice-admin
+      - account-check
+      - '{{ item }}'
+      - "{{ (_lab_fapolicyd_passwd.ansible_facts.getent_passwd.get(item, ['', '0'])[1]) | string }}"
+  loop: '{{ _lab_fapolicyd_restricted | from_json }}'
+  changed_when: false
 
 - name: Install fapolicyd
   ansible.builtin.dnf:
@@ -291,10 +346,11 @@
     path: /var/lib/infralab-selfservice/fapolicyd-reload-pending
     state: absent
 
-# nobody holding the participant group as a supplementary group, as participants hold it, stands
-# in for a participant: the client must run, and ld.so, a shell script and a Python script must be
-# refused by fapolicyd (EPERM), not by file permissions (EACCES). timeout(1) ends a probe that
-# hangs; the task timeout ends the task if fapolicyd stalls every exec, timeout(1) included.
+# nobody holding one participant group as a supplementary group, as participants hold it, stands
+# in for a participant, once per group: the client must run, and ld.so, a shell script and a Python
+# script must be refused by fapolicyd (EPERM), not by file permissions (EACCES). timeout(1) ends a
+# probe that hangs; the task timeout ends the task if fapolicyd stalls every exec, timeout(1)
+# included.
 - name: Create an untrusted Python probe script
   ansible.builtin.tempfile:
     state: file
@@ -329,22 +385,27 @@
       ansible.builtin.command:
         argv: >-
           {{ ['/usr/bin/timeout', '--kill-after=5', '30', '/usr/bin/setpriv', '--reuid=65534',
-              '--regid=65534', '--groups=' ~ _lab_fapolicyd_gid, '/usr/local/bin/labctl', '--help'] }}
+              '--regid=65534', '--groups=' ~ item, '/usr/local/bin/labctl', '--help'] }}
+      loop: '{{ _lab_fapolicyd_gids }}'
+      loop_control:
+        label: 'GID {{ item }}'
       changed_when: false
       timeout: 60
 
     # x86_64 loader path: the hypervisor is an x86_64 KVM host.
     - name: Require fapolicyd to refuse untrusted programs to a participant
+      vars:
+        _lab_fapolicyd_probes:
+          - {probe: ld.so, argv: [/lib64/ld-linux-x86-64.so.2, /usr/bin/true]}
+          - {probe: shell script, argv: [/usr/bin/bash, '{{ _lab_fapolicyd_probe_sh.path }}']}
+          - {probe: Python script, argv: [/usr/bin/python3, -I, '{{ _lab_fapolicyd_probe_py.path }}']}
       ansible.builtin.command:
         argv: >-
           {{ ['/usr/bin/timeout', '--kill-after=5', '30', '/usr/bin/setpriv', '--reuid=65534',
-              '--regid=65534', '--groups=' ~ _lab_fapolicyd_gid] + item.argv }}
-      loop:
-        - {probe: ld.so, argv: [/lib64/ld-linux-x86-64.so.2, /usr/bin/true]}
-        - {probe: shell script, argv: [/usr/bin/bash, '{{ _lab_fapolicyd_probe_sh.path }}']}
-        - {probe: Python script, argv: [/usr/bin/python3, -I, '{{ _lab_fapolicyd_probe_py.path }}']}
+              '--regid=65534', '--groups=' ~ item.0] + item.1.argv }}
+      loop: '{{ _lab_fapolicyd_gids | product(_lab_fapolicyd_probes) | list }}'
       loop_control:
-        label: '{{ item.probe }}'
+        label: '{{ item.1.probe }} as GID {{ item.0 }}'
       register: _lab_fapolicyd_denied
       changed_when: false
       failed_when: >-

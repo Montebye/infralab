@@ -1,0 +1,20 @@
+---
+# Shared by hardening.yml and the read-only first play of control's playbooks/hypervisor.yml
+# (include_role with tasks_from), so the check runs before any role changes the host, from one
+# expression and with this role's defaults (PasswordAuthentication no).
+- name: Refuse sshd settings that would lock out an account with sudo
+  vars:
+    init_hardening_password_off: "{{ (init_hardening_sshd_settings.PasswordAuthentication | default('yes') | string | lower) in ['no', 'false'] }}"
+    init_hardening_keyless_admins: >-
+      {{ init_users | selectattr('sudoers_rule', 'defined') | rejectattr('key', 'defined') | map(attribute='name') | list
+         + init_users | selectattr('sudoers_rule', 'defined') | selectattr('key', 'defined')
+           | selectattr('key', 'match', '^\s*$') | map(attribute='name') | list }}
+  ansible.builtin.assert:
+    that:
+      - not (init_hardening_password_off | bool) or init_hardening_keyless_admins | length == 0
+    fail_msg: >-
+      sshd hardening refused: PasswordAuthentication no needs a key for every account with sudo;
+      init_users accounts with a sudoers_rule but no key: {{ init_hardening_keyless_admins }}. Add
+      the keys (init_users[].key) or change init_hardening_sshd_settings.
+    quiet: true
+  when: init_hardening | bool and init_hardening_sshd | bool

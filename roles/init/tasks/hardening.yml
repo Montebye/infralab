@@ -52,30 +52,26 @@
 
 # Never lock the administrators out: password logins and root logins are switched off only when
 # the account this run connects as can still log in with a key, and every account init_users gives
-# sudo has a key.
+# sudo has a key (the second check; control's hypervisor.yml also runs it before any change).
 - name: Refuse sshd settings that would lock the connecting account out
   vars:
     init_hardening_password_off: "{{ (init_hardening_sshd_settings.PasswordAuthentication | default('yes') | string | lower) in ['no', 'false'] }}"
     init_hardening_root_off: "{{ (init_hardening_sshd_settings.PermitRootLogin | default('yes') | string | lower) in ['no', 'false'] }}"
-    init_hardening_keyless_admins: >-
-      {{ init_users | selectattr('sudoers_rule', 'defined') | rejectattr('key', 'defined') | map(attribute='name') | list
-         + init_users | selectattr('sudoers_rule', 'defined') | selectattr('key', 'defined')
-           | selectattr('key', 'match', '^\s*$') | map(attribute='name') | list }}
   ansible.builtin.assert:
     that:
       - init_hardening_connecting_user | default('') | length > 0
       - not (init_hardening_root_off | bool) or init_hardening_connecting_user != 'root'
       - not (init_hardening_password_off | bool) or init_hardening_connecting_keys | int > 0
-      - not (init_hardening_password_off | bool) or init_hardening_keyless_admins | length == 0
     fail_msg: >-
       sshd hardening refused: the run connects as '{{ init_hardening_connecting_user | default('') }}'
-      with {{ init_hardening_connecting_keys | default(0) }} authorized key(s); init_users accounts with a
-      sudoers_rule but no key: {{ init_hardening_keyless_admins }}. PermitRootLogin no needs a
-      connection as another account, PasswordAuthentication no needs a key for the connecting account
-      and for every account with sudo. Add the keys (init_users[].key) or change
-      init_hardening_sshd_settings.
+      with {{ init_hardening_connecting_keys | default(0) }} authorized key(s). PermitRootLogin no needs a
+      connection as another account, PasswordAuthentication no needs a key for the connecting account.
+      Add the key or change init_hardening_sshd_settings.
     quiet: true
   when: init_hardening_sshd | bool
+
+- name: Check that every account with sudo keeps a key login
+  ansible.builtin.import_tasks: hardening_admin_keys.yml
 
 # libvirt, firewalld and the bridges need these; blacklisting one would break the hypervisor at the next boot.
 - name: Refuse a module blacklist that includes a module the hypervisor needs

@@ -14,6 +14,18 @@ exists: it stops with the account name, its current UID and the requested one. R
 by hand. Keep UIDs of hypervisor accounts in the hypervisor group's variables (control:
 `group_vars/virt_node/init_users.yml`), not in a group that reaches other hosts.
 
+`epel-release` is installed with `state: present`: a run never upgrades it.
+
+## Accounts with sudo keep a key login
+
+With `init_hardening` and `init_hardening_sshd` on and `init_hardening_sshd_settings` switching
+password logins off (`PasswordAuthentication no`, the default), every account in `init_users` with
+a `sudoers_rule` must carry a non-empty `key`;
+otherwise the role stops before any change. The check lives in `tasks/hardening_admin_keys.yml`:
+`hardening.yml` imports it, and control's `hypervisor.yml` runs the same file in its first
+validation play, so the hypervisor setup refuses before `virt_node` and `firewalld` change the
+host.
+
 ## sshd hardening and `MaxAuthTries 3`
 
 `init_hardening_sshd_settings` is written to `/etc/ssh/sshd_config.d/00-infralab.conf`, checked with

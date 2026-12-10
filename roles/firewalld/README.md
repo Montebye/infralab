@@ -28,10 +28,28 @@ cleanup would remove them. When `firewalld_selfservice_admin` (default
 4. treats the exported rules as managed, so the cleanup never removes them;
 5. ends the maintenance it began with `maintenance end --reason`, also when the cleanup failed.
 
-Before any of this, and before the maintenance window opens, a cleanup is refused when it would
-remove the `ssh` service from an active zone: `ssh` is in the zone and `firewalld_services` has no
-`{name: ssh, zone: <zone>}` entry for it. The message names the zones. Declare `ssh` per zone
-first; production's zones come from the host survey. Nothing is changed when the guard refuses.
+Before any of this, and before the maintenance window opens, a cleanup reads `sshd -T`
+(`firewalld_sshd_binary`, default `/usr/sbin/sshd`; fails closed if `sshd -T` fails), combines port
+22 with every port declared by `sshd -T` (`port` lines and the port of `listenaddress host:port`
+lines), `ansible_port`, `firewalld_ssh_ports` (default `[]`) or
+`init_hardening_sshd_settings.Port`, and refuses when the cleanup would remove any of:
+- the `ssh` service from an active zone without a matching `{name: ssh, zone: <zone>}` in
+  `firewalld_services`;
+- another service whose TCP ports cover a protected SSH port (`ssh-mgmt` with `2222/tcp`), read
+  with `firewall-cmd --permanent --service=<name> --get-ports` (`firewalld_cmd_binary`, default
+  `/usr/bin/firewall-cmd`; read-only, and a service that cannot be read stops the cleanup);
+- a TCP port or port range covering a protected SSH port without a matching entry in
+  `firewalld_ports`;
+- a rich rule naming `service name="ssh"` or a TCP port/forward-port entry for a protected SSH
+  port, or an accept rich rule without any service, port, protocol, ICMP, forward-port,
+  source-port or masquerade element (it admits every port of its source), without a matching entry
+  in `firewalld_rich_rules`.
+
+Not covered: an accept rich rule limited only by `protocol value="tcp"` or by `source-port`; the
+guard lets the cleanup remove those.
+
+The message names the protected ports and offending objects. Declare them per zone first;
+production's zones come from the host survey. Nothing is changed when the guard refuses.
 
 An interrupted cleanup (a lost SSH connection, Ctrl-C) leaves its maintenance marker, and
 participants stay blocked. The next cleanup refuses to run while the marker exists. After checking

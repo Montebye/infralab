@@ -41,6 +41,46 @@
     quiet: true
   when: virt_node_pool.value.device is defined
 
+- name: Find what is mounted at the pool root
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, SOURCE, --mountpoint, "{{ virt_node_pool_root }}"]
+  register: virt_node_pool_root_mount
+  # findmnt exits 1 when the path is absent or not a mountpoint.
+  failed_when: virt_node_pool_root_mount.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: virt_node_pool.value.device is defined
+
+- name: Look at the device mounted at the pool root
+  ansible.builtin.stat:
+    path: "{{ virt_node_pool_root_mount.stdout_lines[0] }}"
+    follow: true
+  register: virt_node_pool_root_source
+  when:
+    - virt_node_pool.value.device is defined
+    - virt_node_pool_root_mount.rc == 0
+    - virt_node_pool_root_mount.stdout_lines | length == 1
+
+# Compare major:minor via stat.device_type (st_rdev): symlinks to the same block device match,
+# while a different device, tmpfs, bind mount or stacked mount is refused before filesystem/mount
+# can format the wrong device or rewrite /etc/fstab.
+- name: Refuse a pool root already mounted from another device
+  ansible.builtin.assert:
+    that:
+      - virt_node_pool_root_mount.stdout_lines | length == 1
+      - virt_node_pool_root_source.stat.exists | default(false)
+      - virt_node_pool_root_source.stat.isblk | default(false)
+      - virt_node_pool_root_source.stat.device_type == virt_node_pool_device.stat.device_type
+    fail_msg: >-
+      {{ virt_node_pool_root }} is already mounted from
+      {{ virt_node_pool_root_mount.stdout_lines }}, not
+      virt_node_selfservice_pools.{{ virt_node_pool.key }}.device
+      ({{ virt_node_pool.value.device }}); nothing was changed.
+    quiet: true
+  when:
+    - virt_node_pool.value.device is defined
+    - virt_node_pool_root_mount.rc == 0
+
 - name: Create the pool backing file
   ansible.builtin.command:
     argv:

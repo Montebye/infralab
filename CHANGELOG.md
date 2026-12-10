@@ -80,6 +80,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `/dev/disk/by-uuid/` and must not be mounted elsewhere.
 - Role `firewalld`: a service listed in both `firewalld_services` and `firewalld_services_absent` is
   refused.
+- Role `lab_selfservice`: `lab_selfservice_settings` accepts `guest_agent_timeout_seconds`
+  (10–900), the administrator range of the service setting.
+- Role `init`: `epel-release` is installed with `state: present`, so a run never upgrades it.
+- Role `init`: the check that every account with sudo keeps a key login when sshd password logins
+  are switched off moves to `tasks/hardening_admin_keys.yml`; `hardening.yml` imports it, and
+  control's `hypervisor.yml` runs it in its first validation play, before any change.
 
 ### Fixed
 
@@ -88,7 +94,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Role `firewalld`: `firewalld_ports` were applied only when `firewalld_services` was non-empty.
 - Role `firewalld`: `firewalld_unmanaged_objects_clean: true` removed `ssh` from every active zone
   when `firewalld_services` did not declare it. The cleanup now refuses, before the maintenance
-  window and any change, to remove `ssh` from a zone; declare `{name: ssh, zone: <zone>}` first.
+  window and any change, to remove the `ssh` service, any rich rule naming `service name="ssh"`, or
+  any TCP port or port/forward-port rich rule covering port 22 or any port declared by `sshd -T`
+  or the inventory (`ansible_port`, `firewalld_ssh_ports`, `init_hardening_sshd_settings.Port`).
+- Role `lab_selfservice`: any failure after the admission decision (drain through timers) now
+  closes admission (removes the marker and writes the closed Polkit rule) and re-raises while
+  preserving the receipt.
+- Role `lab_selfservice`: `lab_selfservice_protected_accounts` is now refused unconditionally
+  whether or not `lab_selfservice_manage_accounts` is enabled; `policy.yml` runs
+  `lab-selfservice-admin account-check` before `gpasswd` regardless of
+  `lab_selfservice_manage_enforcement`; `fapolicyd.yml` checks every member of the restriction
+  group (supplementary and primary GID) with `account-check` before installing or configuring
+  fapolicyd.
+- Role `lab_selfservice`: fapolicyd denies and the Polkit deny block are now scoped to a separate
+  restriction group `lab-selfservice-accounts` holding every policy user (enabled or disabled),
+  created by the role whether or not it manages accounts; `lab-selfservice` stays the admission
+  group.
+- Role `lab_selfservice`: all `become_user` key tasks now run with `PYTHONNOUSERSITE=1` and a 60 s
+  timeout, and their results are not registered.
+- Role `lab_selfservice`: with `lab_selfservice_account_keys` set, the run requires
+  `kernel.yama.ptrace_scope` 1 or more before any account change, so no other process of a
+  participant can attach to a module that runs as that participant and forge the facts it returns.
+  Role `init` sets 1 with `init_hardening` and `init_hardening_sysctl`.
+- Role `lab_selfservice`: the fapolicyd denies, the fapolicyd guards and probes and the Polkit deny
+  block name both `lab-selfservice-accounts` and the admission group `lab-selfservice`, so a session
+  opened before a host moved to the two-group model is restricted too.
+- Role `lab_selfservice`: the two closing steps of the fail-closed rescue are independent; the
+  closed Polkit rule is written even when the marker removal fails, and the play still fails.
+- Role `firewalld`: the cleanup guard also refuses to remove an undeclared service whose ports
+  (`firewall-cmd --permanent --service=<name> --get-ports`, new `firewalld_cmd_binary`; a service
+  that cannot be read stops the cleanup) cover a protected SSH port, an undeclared accept rich rule
+  without a service, port, protocol, ICMP, forward-port, source-port or masquerade element, and
+  takes protected ports from `listenaddress host:port` of `sshd -T` as well.
+- Role `virt_node`: `pool_item.yml` now refuses before any change when the pool root is already a
+  mountpoint whose source does not match the configured block device (major:minor).
 
 ### Upgrade notes
 
@@ -105,3 +144,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   run on a production host.
 - Keep `firewalld_unmanaged_objects_clean: false` while self-service policy exists; see
   `roles/firewalld/README.md` for what a cleanup does when it is enabled.
+- Deploy self-service release 0.9 only with this collection: its `audit --deployment` requires the
+  group `lab-selfservice-accounts`, which older collections do not create, so an older collection
+  leaves admission closed. Sessions opened before the first run keep the groups of their login
+  until they end; a participant whose sessions predate the move is restricted through
+  `lab-selfservice`, which the denies now name too. A user disabled in the policy before the move
+  held neither group in such a session: end its sessions with `loginctl terminate-user <user>`.
+- With `lab_selfservice_account_keys` set, the host needs `kernel.yama.ptrace_scope` 1 or more
+  (role `init` with `init_hardening` and `init_hardening_sysctl`); otherwise the run stops before
+  any account change.

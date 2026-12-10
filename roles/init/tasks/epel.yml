@@ -1,7 +1,6 @@
 ---
+# present, not latest: a base role run never upgrades a package that is already installed.
 - name: Configure epel repository on managed node
   ansible.builtin.dnf:
     name: epel-release
-    state: latest
-
-
+    state: present

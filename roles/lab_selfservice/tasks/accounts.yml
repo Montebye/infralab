@@ -1,14 +1,46 @@
 ---
 # Participant accounts: created or completed, never removed. An existing account keeps its UID
 # (the policy binds ownership to it) and its other SSH keys; with append false its supplementary
-# groups are set exactly (lab-selfservice for an enabled user, none otherwise). The inputs are
-# validated in inputs.yml before any change; the key tasks run as the account, never as root,
-# because the participant controls its home.
+# groups are set exactly (lab-selfservice and lab-selfservice-accounts for an enabled user,
+# lab-selfservice-accounts alone otherwise, so disabling never lifts fapolicyd or Polkit denies).
+# The inputs are validated in inputs.yml before any change; the key tasks run as the account with
+# PYTHONNOUSERSITE=1 and a 60 s timeout, never as root, because the participant controls its home.
+
+# Their results are not registered, but a module's ansible_facts become host facts whatever the
+# task registers, and host facts outrank inventory variables. With kernel.yama.ptrace_scope 0
+# another process of the participant could attach to that module (ptrace, /proc/<pid>/mem) and
+# forge them; from 1 on only the module's ancestors may attach. Role init sets 1 with
+# init_hardening and init_hardening_sysctl. Not covered: the payload zip the module writes to the
+# system temporary directory as the participant (README); root-side keys would close that.
+- name: Read kernel.yama.ptrace_scope before any task runs as a participant
+  ansible.builtin.slurp:
+    src: /proc/sys/kernel/yama/ptrace_scope
+  register: _lab_ptrace_scope
+  when:
+    - not ansible_check_mode
+    - lab_selfservice_account_keys | length > 0
+
+- name: Refuse to run tasks as a participant while kernel.yama.ptrace_scope is 0
+  ansible.builtin.assert:
+    that: (_lab_ptrace_scope.content | b64decode | trim) is match('^[1-3]$')
+    fail_msg: >-
+      kernel.yama.ptrace_scope is '{{ _lab_ptrace_scope.content | b64decode | trim }}' on
+      {{ inventory_hostname }}; the SSH key tasks run modules as the participant and need 1 or
+      more, so that no other process of the participant can attach to them. Set it (role init with
+      init_hardening and init_hardening_sysctl) and run again; no account was changed.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - lab_selfservice_account_keys | length > 0
+
 - name: Create the dedicated authorization group before assigning members
   ansible.builtin.group:
-    name: lab-selfservice
+    name: '{{ item }}'
     system: true
     state: present
+  loop:
+    - lab-selfservice
+    - lab-selfservice-accounts
 
 - name: Look up existing policy accounts
   ansible.builtin.getent:
@@ -53,7 +85,7 @@
     uid: '{{ item.uid }}'
     shell: /bin/bash
     create_home: true
-    groups: "{{ ['lab-selfservice'] if item.enabled else [] }}"
+    groups: "{{ ['lab-selfservice', 'lab-selfservice-accounts'] if item.enabled else ['lab-selfservice-accounts'] }}"
     append: false
   loop: '{{ lab_selfservice_policy.users }}'
   loop_control:
@@ -80,7 +112,9 @@
 
 # Pipelined: the module reaches the participant's interpreter on stdin. Without it the module
 # file is written to a temporary directory and opened by that interpreter, which fapolicyd
-# refuses to a participant (lab_selfservice_manage_fapolicyd).
+# refuses to a participant (lab_selfservice_manage_fapolicyd). PYTHONNOUSERSITE=1 stops Python
+# from importing participant .pth files under ~/.local, timeout bounds a stalled task, and no
+# result is registered (the ptrace_scope check above guards the facts a result can still set).
 - name: Create the SSH directory of each account that has keys
   ansible.builtin.file:
     path: '{{ _lab_home_of[item.key] }}/.ssh'
@@ -88,6 +122,9 @@
     mode: '0700'
   become: true
   become_user: '{{ item.key }}'
+  environment:
+    PYTHONNOUSERSITE: '1'
+  timeout: 60
   vars:
     ansible_pipelining: true
   loop: '{{ lab_selfservice_account_keys | dict2items }}'
@@ -105,6 +142,9 @@
     state: present
   become: true
   become_user: '{{ item.0.key }}'
+  environment:
+    PYTHONNOUSERSITE: '1'
+  timeout: 60
   vars:
     ansible_pipelining: true
   loop: '{{ lab_selfservice_account_keys | dict2items | subelements("value") }}'
