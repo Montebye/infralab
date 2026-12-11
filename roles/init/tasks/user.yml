@@ -27,7 +27,7 @@
       init_users entry {{ item }} asks for uid
       {{ init_users | selectattr('name', 'equalto', item) | map(attribute='uid', default='') | first }}, but the account
       exists with uid {{ (getent_passwd[item] | default(['', '?']))[1] }}; the role never changes the UID of an
-      existing account. Correct init_users[].uid (hypervisor UIDs belong in group_vars/virt_node/init.yml) or
+      existing account. Correct init_users[].uid (hypervisor UIDs belong in group_vars/virt_node/init_users.yml) or
       renumber the account by hand.
     quiet: true
   loop: "{{ init_users | map(attribute='name') | list }}"

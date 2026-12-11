@@ -23,7 +23,9 @@ Defaults (`defaults/main.yml`):
 
 Not inputs (`vars/main.yml`): `vms_reserved_name_pattern` (`^ss-[0-9]+-`, VM names reserved for
 self-service) and `vms_reserved_disk_path` (`/var/lib/libvirt/images/selfservice`, the disk
-directory reserved for self-service). Role variables outrank inventory and play variables, so
+directory reserved for self-service; the roots of further storage classes,
+`/var/lib/libvirt/images/selfservice-<class>` with a class name matching `^[a-z][a-z0-9]{0,15}$`,
+are reserved too). Role variables outrank inventory and play variables, so
 neither can weaken the guard below; extra vars outrank everything and are not supported for them.
 
 Required from the inventory or the play:
@@ -96,8 +98,7 @@ Before any `virsh`, `qemu-img` or `virt-install` call the role asserts, for ever
 `vms`, that the name does not match `vms_reserved_name_pattern` and that neither `disk.path`
 nor any of the four files the role writes, `<disk.path>/<name>.qcow2`,
 `<disk.path>/<name>-user-data`, `<disk.path>/<name>-meta-data` and
-`<disk.path>/<name>-network-config` (each normalised), is `vms_reserved_disk_path` or lies
-below it. A violation fails the play and
+`<disk.path>/<name>-network-config` (each normalised), is a reserved root or lies below it. A violation fails the play and
 names the VM; nothing on the hypervisor is changed. Self-service VMs are handled only by
 the self-service tools.
 

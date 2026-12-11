@@ -20,9 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `lab_selfservice_audit_timer`.
   - The backup directory `/var/backups/infralab-selfservice` (root, 0700). `/var/backups` is
     created only when it is absent; an existing one keeps its owner and mode.
-- Role `lab_selfservice`: `lab_selfservice_manage_fapolicyd` (default `false`) restricts members
-  of `lab-selfservice` with fapolicyd: they cannot run their own files or hand script files of the
-  recognised language types to an interpreter; every deny is scoped to the group's GID. The role
+- Role `lab_selfservice`: `lab_selfservice_manage_fapolicyd` (default `false`) restricts participants
+  with fapolicyd: members of `lab-selfservice-accounts` and `lab-selfservice` cannot run their own
+  files or hand script files of the recognised language types to an interpreter; every deny is
+  scoped to a group's GID. The role
   trusts the public client of the installed release, reloads fapolicyd on a change and checks the
   restriction with probes on every run; with the switch off it removes its own rules and trust
   file and stops fapolicyd. The participant key tasks run pipelined.
@@ -136,7 +137,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (policy schema 2), set `lab_selfservice_backup_timer: false` and
   `lab_selfservice_audit_timer: false`. The first update from 0.4 to a release of 0.5 cannot take
   the automatic backup, because the installed 0.4 has no `backup` command: copy the registry by
-  hand first (see the role README).
+  hand first.
 - On a host that runs libvirt in modular mode, the first `virt_node` run with
   `virt_node_libvirt_mode: auto` stops and disables `libvirtd.service`, `libvirtd.socket`,
   `libvirtd-ro.socket` and `libvirtd-admin.socket` (the monolithic units), and enables the

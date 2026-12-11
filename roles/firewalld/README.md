@@ -3,17 +3,31 @@
 Manages firewalld packages, the service, rich rules, services, ports and protocols, and reports
 (or, on request, removes) objects the role does not manage.
 
-`firewalld_ports` are applied whenever the list is non-empty (they used to need a non-empty
-`firewalld_services`). `firewalld_services_absent` (default `[]`) lists `{name, zone}` services to
-remove, each in runtime and permanent configuration; `ssh` is refused. Use it for installer
-defaults nobody runs (on Rocky Linux 9: `cockpit` in `public`; `cockpit`, `mdns`, `samba-client` in
-`internal`) only after the host survey shows they are unused.
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `firewalld` | `{}` | `state`, `enabled` and `masked` of the `firewalld` unit; nothing is managed while it is empty. |
+| `firewalld_package_state` | `present` | State of the firewalld package. |
+| `firewalld_services` | `[]` | Services to enable: `name`, `zone`, optional `permanent`, `offline`, `immediate`. |
+| `firewalld_ports` | `[]` | Ports to open: `port` (for example `80/tcp`), `zone`, optional `permanent`, `offline`, `immediate`. |
+| `firewalld_protocols` | `[]` | Protocols to enable: `name`, `zone`. |
+| `firewalld_rich_rules` | `[]` | Rich rules: `rule`, `zone`, optional `permanent`, `offline`, `immediate`. |
+| `firewalld_services_absent` | `[]` | `{name, zone}` services to remove, each in runtime and permanent configuration. `ssh` is refused, and so is a service that is also in `firewalld_services`. |
+| `firewalld_unmanaged_objects_clean` | `false` | Cleanup of unmanaged objects (below). |
+| `firewalld_selfservice_admin` | `/usr/local/sbin/lab-selfservice-admin` | Self-service administrator command used by the cleanup. |
+| `firewalld_sshd_binary` | `/usr/sbin/sshd` | Binary that runs `sshd -T` for the cleanup guard. |
+| `firewalld_cmd_binary` | `/usr/bin/firewall-cmd` | Binary that reads service ports for the cleanup guard. |
+| `firewalld_ssh_ports` | `[]` | Extra SSH ports the cleanup guard protects. |
+
+Use `firewalld_services_absent` for installer defaults nobody runs (on Rocky Linux 9: `cockpit` in
+`public`; `cockpit`, `mdns`, `samba-client` in `internal`) only after you have checked on the host
+that they are unused.
 
 ## Cleanup of unmanaged objects
 
+The unmanaged-object step runs only when `firewalld.state` is `started`.
 `firewalld_unmanaged_objects_clean` (default `false`) lets the run disable rich rules, services,
-ports and protocols that exist in firewalld but are not listed in the role variables. With the
-default the run only prints them.
+ports and protocols that exist in the active zones but are not listed in the role variables. With
+the default the run only prints them.
 
 Rules registered by the self-service executor are not listed anywhere in the role variables, so a
 cleanup would remove them. When `firewalld_selfservice_admin` (default
@@ -48,14 +62,15 @@ lines), `ansible_port`, `firewalld_ssh_ports` (default `[]`) or
 Not covered: an accept rich rule limited only by `protocol value="tcp"` or by `source-port`; the
 guard lets the cleanup remove those.
 
-The message names the protected ports and offending objects. Declare them per zone first;
-production's zones come from the host survey. Nothing is changed when the guard refuses.
+The message names the protected ports and offending objects. Declare them for each active zone first.
+Nothing is changed when the guard refuses.
 
 An interrupted cleanup (a lost SSH connection, Ctrl-C) leaves its maintenance marker, and
 participants stay blocked. The next cleanup refuses to run while the marker exists. After checking
 that no cleanup is running, end it with
 `lab-selfservice-admin maintenance end --reason "firewalld cleanup"`.
 
-Without the command nothing of this runs and the cleanup behaves as before. Keep
-`firewalld_unmanaged_objects_clean: false` whenever self-service policy exists unless the cleanup
-has been reviewed; preserve management and iDRAC rules.
+Without the command the maintenance, export and exclusion steps are skipped, because no self-service is
+installed whose rules need protecting; the SSH guard still runs. Keep
+`firewalld_unmanaged_objects_clean: false` whenever self-service policy exists; preserve management
+and iDRAC rules. The control playbooks `hypervisor.yml` and `virt_node.yml` refuse a true value.
