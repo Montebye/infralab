@@ -1,8 +1,9 @@
 ---
 # Host egress filter for the participant UIDs: the guest filters (network.yml) never see what a
 # participant's own processes on the host send. Every policy user, enabled or not, is rejected
-# towards the protected networks and addresses and the VNC ports of the host; its own subnets and
-# the shared destinations are accepted first. The unit loads the table before the network is up;
+# towards the protected networks and addresses, multicast, broadcast and every IPv6 address but ::1,
+# and from the host loopback to ports 5700 and above (VNC autoport); its own subnets and the
+# shared destinations are accepted first. The unit loads the table before the network is up;
 # firewalld (nftables backend) neither flushes nor reloads this table.
 - name: Install the host egress ruleset of the participant UIDs
   ansible.builtin.template:
@@ -16,8 +17,8 @@
 
 - name: Install the host egress filter unit
   ansible.builtin.template:
-    src: infralab-selfservice-egress.service.j2
-    dest: /etc/systemd/system/infralab-selfservice-egress.service
+    src: infralab-egress.service.j2
+    dest: /etc/systemd/system/infralab-egress.service
     owner: root
     group: root
     mode: '0644'
@@ -28,18 +29,53 @@
     daemon_reload: true
   when: _lab_egress_unit is changed and not ansible_check_mode
 
-- name: Enable the host egress filter unit
+# Outside the release's unit-name prefix: verify-install owns every infralab-selfservice-* file
+# in /etc/systemd/system and would report this unit as added.
+- name: Enable and start the host egress filter unit
   ansible.builtin.systemd_service:
-    name: infralab-selfservice-egress.service
+    name: infralab-egress.service
     enabled: true
+    state: started
+  register: _lab_egress_started
   when: not ansible_check_mode
 
-# The ruleset file replaces the table atomically; a unit that is not loaded yet is started.
+# An absent or incomplete table is repaired on every run; an intact one changes nothing.
+- name: Read the host egress table before deciding on a reload
+  ansible.builtin.command:
+    argv: [/usr/sbin/nft, -j, list, table, inet, infralab_selfservice_egress]
+  register: _lab_egress_before
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+# The ruleset file replaces the table atomically. A unit the start task just started has loaded the
+# file already.
 - name: Load the changed host egress ruleset
   ansible.builtin.command:
-    argv: [/usr/bin/systemctl, reload-or-restart, infralab-selfservice-egress.service]
+    argv: [/usr/bin/systemctl, reload-or-restart, infralab-egress.service]
   changed_when: true
-  when: (_lab_egress_rules is changed or _lab_egress_unit is changed) and not ansible_check_mode
+  vars:
+    # Jinja resolves every variable a condition names before it short-circuits, so a failed read
+    # (empty stdout) must not reach from_json here.
+    _lab_egress_before_matches: >-
+      {{ [] if _lab_egress_before.rc != 0 else
+         (_lab_egress_before.stdout | from_json).nftables | selectattr('rule', 'defined') |
+         map(attribute='rule') | selectattr('chain', 'equalto', 'output') |
+         map(attribute='expr') | flatten | selectattr('match', 'defined') |
+         map(attribute='match') | selectattr('left.meta.key', 'defined') |
+         selectattr('left.meta.key', 'equalto', 'skuid') | map(attribute='right') | list }}
+    _lab_egress_before_uids: >-
+      {{ (_lab_egress_before_matches | selectattr('set', 'defined') | map(attribute='set') | flatten) +
+         (_lab_egress_before_matches | reject('mapping') | list) }}
+    _lab_egress_before_missing: >-
+      {{ lab_selfservice_policy.users | default([]) | map(attribute='uid') | list |
+         difference(_lab_egress_before_uids) }}
+  when:
+    - not ansible_check_mode
+    - _lab_egress_started is not changed
+    - >-
+      _lab_egress_rules is changed or _lab_egress_unit is changed or _lab_egress_before.rc != 0 or
+      _lab_egress_before_missing | length > 0
 
 - name: Read the loaded host egress table
   ansible.builtin.command:

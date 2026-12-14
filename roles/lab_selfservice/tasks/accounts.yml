@@ -8,31 +8,36 @@
 # sshd reads after the home path (role init, init_hardening_sshd_settings).
 
 # Made before any account change: keys written where sshd does not look would lock the
-# participants out of nothing but also give them no way in. Not in check mode: sshd -T needs root
-# and the host keys of the machine that runs the play.
-- name: Read the sshd settings that apply to the first account with keys
+# participants out of nothing but also give them no way in. Every account with keys is checked,
+# because a Match block can differ per user. Not in check mode: sshd -T needs root and the host
+# keys of the machine that runs the play.
+- name: Read the sshd settings that apply to each account with keys
   ansible.builtin.command:
     argv:
       - /usr/sbin/sshd
       - -T
       - -C
-      - 'user={{ lab_selfservice_account_keys.keys() | list | first }},host=localhost,addr=127.0.0.1'
+      - 'user={{ item }},host=localhost,addr=127.0.0.1'
+  loop: '{{ lab_selfservice_account_keys.keys() | list }}'
   register: _lab_sshd_effective
   changed_when: false
   when:
     - not ansible_check_mode
     - lab_selfservice_account_keys | length > 0
 
-- name: Refuse to write keys outside the home while sshd does not read them
+- name: Refuse to write keys outside the home while sshd does not read them for an account
   ansible.builtin.assert:
     that: >-
       '/etc/ssh/authorized_keys.d/%u' in
-      (_lab_sshd_effective.stdout_lines | select('match', '^authorizedkeysfile ') | join(' ') | split(' '))
+      (item.stdout_lines | select('match', '^authorizedkeysfile ') | join(' ') | split(' '))
     fail_msg: >-
       sshd on {{ inventory_hostname }} does not list /etc/ssh/authorized_keys.d/%u in
-      AuthorizedKeysFile, so the keys of lab_selfservice_account_keys would not be read: run the
-      init role with init_hardening first. No account was changed.
+      AuthorizedKeysFile for {{ item.item }}, so the keys of lab_selfservice_account_keys would not
+      be read: run the init role with init_hardening first. No account was changed.
     quiet: true
+  loop: '{{ _lab_sshd_effective.results }}'
+  loop_control:
+    label: '{{ item.item }}'
   when:
     - not ansible_check_mode
     - lab_selfservice_account_keys | length > 0
@@ -94,6 +99,18 @@
   loop: '{{ lab_selfservice_policy.users }}'
   loop_control:
     label: '{{ item.username }}'
+
+# useradd gives every new account a subordinate ID range. With none, newuidmap maps only the
+# account's own UID, so every process of a participant keeps that UID and the host egress filter
+# (meta skuid) matches it.
+- name: Remove the subordinate ID ranges of the participant accounts
+  ansible.builtin.lineinfile:
+    path: '{{ item.1 }}'
+    regexp: '^(?:{{ item.0.username }}|{{ item.0.uid }}):'
+    state: absent
+  loop: "{{ lab_selfservice_policy.users | product(['/etc/subuid', '/etc/subgid']) | list }}"
+  loop_control:
+    label: '{{ item.0.username }} {{ item.1 }}'
 
 - name: Create the directory of the root-owned participant keys
   ansible.builtin.file:

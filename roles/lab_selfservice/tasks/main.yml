@@ -313,6 +313,11 @@
         validate: /usr/local/sbin/lab-selfservice-admin policy check %s
       when: lab_selfservice_install
 
+    # Loaded before any account exists or can log in, so no participant UID is ever unfiltered.
+    - name: Install and verify the host egress filter of the participant UIDs
+      ansible.builtin.include_tasks: egress.yml
+      when: lab_selfservice_install
+
     # Accounts exist before policy.yml looks them up and sets the group membership.
     - name: Create or complete the participant accounts
       ansible.builtin.include_tasks: accounts.yml
@@ -396,10 +401,6 @@
     - name: Install or verify guest management protection
       ansible.builtin.include_tasks: network.yml
       when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
-
-    - name: Install and verify the host egress filter of the participant UIDs
-      ansible.builtin.include_tasks: egress.yml
-      when: lab_selfservice_install
 
     # A unit file a release no longer ships can stay in /etc/systemd/system after a rollback, so
     # only the units the installed release manifest lists are enabled and started.

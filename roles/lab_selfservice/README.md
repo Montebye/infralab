@@ -100,9 +100,9 @@ deployment digest too.
   because sshd reads the home file first; the role does not remove them, so removing a key from the
   map does not revoke a copy in the home. In check mode `sshd -T` is not run and the files are
   reported, not written.
-  - Before any account change the run reads `sshd -T -C user=<first account with keys>,host=localhost,addr=127.0.0.1`
-    and refuses, with no change made, when `AuthorizedKeysFile` does not list
-    `/etc/ssh/authorized_keys.d/%u`. Run role `init` with `init_hardening` first: its
+  - Before any account change the run reads `sshd -T -C user=<account>,host=localhost,addr=127.0.0.1`
+    for every account that has keys and refuses, with no change made, when `AuthorizedKeysFile`
+    of any of them does not list `/etc/ssh/authorized_keys.d/%u`. Run role `init` with `init_hardening` first: its
     `init_hardening_sshd_settings` default sets `AuthorizedKeysFile .ssh/authorized_keys
     /etc/ssh/authorized_keys.d/%u`.
   - The role also refuses a key owner that is not a policy username, a UID outside 1000-59999 and a
@@ -277,11 +277,17 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
 6. Installs `settings.json`, then the policy through the template's `validate:`, which runs
    `lab-selfservice-admin policy check` on the candidate: a policy the service refuses is never
    installed, and the play stops before any account or group change. A `--check` run does not
-   validate. With `lab_selfservice_manage_accounts` it then runs `lab-selfservice-admin
+   validate. With `lab_selfservice_install` it then loads the host egress filter (described in
+   step 11, but run here, before any account exists or can log in). With
+   `lab_selfservice_manage_accounts` it then runs `lab-selfservice-admin
    account-check USER UID` for every existing policy account, creates the groups
    `lab-selfservice` and `lab-selfservice-accounts` and the policy accounts, and installs their
-   keys (see Inputs). Next, `policy.yml` creates both groups (whether or not account management is
-   on), verifies the bound UIDs, runs `lab-selfservice-admin account-check USER UID` for every
+   keys (see Inputs). Right after creating the accounts it removes their lines (by name or UID)
+   from `/etc/subuid` and `/etc/subgid`: `useradd` gives every new account a subordinate ID range,
+   and a participant without one can map only its own UID with `newuidmap`, so every process of
+   a participant keeps the UID the host egress filter (step 11) matches. Next, `policy.yml`
+   creates both groups (whether or not account management is on), verifies the bound UIDs, runs
+   `lab-selfservice-admin account-check USER UID` for every
    policy user regardless of `lab_selfservice_manage_enforcement`, and sets the exact membership of
    `lab-selfservice` (enabled users) and `lab-selfservice-accounts` (all policy users, enabled or
    disabled).
@@ -324,29 +330,38 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     filter of a UID that left the policy. It refuses to remove such a filter while a domain refers
     to it. It also removes a leftover `/etc/infralab-selfservice/network-filter.xml`. It then runs
     `network check`, which fails when an installed filter is missing or differs from the policy.
-11. With `lab_selfservice_install`: installs the host egress filter of the participant UIDs. The
+11. The host egress filter of the participant UIDs (with `lab_selfservice_install`). It runs in
+    step 6, right after the policy is installed and before the accounts task, inside the closed
+    gate, so the table is loaded before any participant account can log in. The
     guest filters of step 10 do not see what a participant's own processes on the hypervisor send,
     so the role renders `/etc/infralab-selfservice/egress.nft` (root, 0600) from
     `lab_selfservice_policy` and loads it as the nftables table `inet infralab_selfservice_egress`
-    through the unit `/etc/systemd/system/infralab-selfservice-egress.service` (enabled,
-    `WantedBy=sysinit.target`, ordered before `network-pre.target`, so it is in place at boot).
+    through the unit `/etc/systemd/system/infralab-egress.service` (enabled and started,
+    `WantedBy=sysinit.target`, ordered before `network-pre.target`, so it is in place at boot). The
+    unit name does not start with `infralab-selfservice`, which keeps it outside the unit files
+    `lab-selfservice-admin verify-install` attributes to the release.
     The file is checked with `nft -c -f` before it replaces the old one and starts with
     `delete table`, so a reload swaps the table atomically. For every policy user, enabled or not,
     connections to that user's own subnets and to `shared_destinations` are accepted first.
     Everything else of that user towards `networks[].subnet`, `protected_networks`,
-    `protected_addresses`, the VNC ports 5900-5999 of `127.0.0.0/8` and `::1`, and `fe80::/10` is
-    rejected (TCP with a reset, the rest with an ICMP admin-prohibited reply). Other destinations,
-    other loopback ports and the internet stay open. A changed file or unit runs
-    `systemctl reload-or-restart` (skipped in `--check`); the role then reads
-    `nft -j list table inet infralab_selfservice_egress` and fails unless the `output` chain has a
-    rule for every policy UID, which keeps admission closed. firewalld does not touch this table.
+    `protected_addresses`, multicast `224.0.0.0/4`, broadcast `255.255.255.255`, TCP ports 5700-65535 of
+    `127.0.0.0/8` and `::1` (libvirt's default VNC ports run from 5900 and its websocket ports from
+    5700, both up to 65535), and every IPv6 address other than `::1` is rejected (TCP with a reset, the rest
+    with an ICMP admin-prohibited reply). Other destinations, loopback ports below 5700 and the
+    internet stay open. The run repairs the table on every run: after the unit is enabled and
+    started it reads `nft -j list table inet infralab_selfservice_egress` and runs
+    `systemctl reload-or-restart` (skipped in `--check`) when the ruleset or the unit changed, the
+    read fails (table absent) or it lacks a rule for some policy UID; an intact table reports no
+    change, and a unit the run just started has loaded the file already. The role then reads
+    the table again and fails unless the `output` chain has a rule for every policy UID, which keeps
+    admission closed. firewalld does not touch this table.
     A participant can no longer reach the hypervisor's own addresses listed in
     `protected_addresses` or `protected_networks` (for example its uplink address) from the host
-    shell or through an SSH forward; 127.0.0.1 other than ports 5900-5999 stays reachable.
+    shell or through an SSH forward; 127.0.0.1 below port 5700 stays reachable.
     Administrators and root are not matched (the rules are by UID). The table is static: it
     changes only when the role runs, so a changed policy needs a run, and a participant removed
-    from the policy loses its rules at the next run. IPv6 is filtered only for `::1` VNC and
-    `fe80::/10`. Check that the nameservers in `/etc/resolv.conf` are outside every protected
+    from the policy loses its rules at the next run. IPv6 other than `::1` is rejected for
+    participants on the host. Check that the nameservers in `/etc/resolv.conf` are outside every protected
     network and every `networks[].subnet`, or participants lose DNS on the host; a nameserver listed
     in `shared_destinations` is open to participants' guests too.
 12. Enables or disables the two timers (skipped in `--check` and whenever `lab_selfservice_install`
