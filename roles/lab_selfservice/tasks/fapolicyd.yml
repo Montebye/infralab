@@ -3,8 +3,8 @@
 # types to an interpreter (fapolicyd): trusted are programs from RPM packages and the public client
 # of the installed release. Every deny names the GID of lab-selfservice-accounts (all policy users,
 # enabled or disabled), so only processes that hold that group are restricted: root,
-# administrators, libvirt and QEMU and the executor behind pkexec are not. Ansible tasks that run
-# as a participant (become_user) are restricted, so they are pipelined (tasks/accounts.yml). Code
+# administrators, libvirt and QEMU and the executor behind pkexec are not. No task of the role runs
+# as a participant: tasks/accounts.yml writes the keys as root. Code
 # given to an interpreter on its command line or stdin, from memory or from an archive is not
 # covered (README). fapolicyd fails open: while it is stopped, every access is allowed. A reload a
 # run did not finish is kept as a marker and sent by the next run.

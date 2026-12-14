@@ -52,17 +52,17 @@
       Policy refuses any username in lab_selfservice_protected_accounts
       ({{ lab_selfservice_protected_accounts | default([]) }}).
 
-- name: Refuse unknown account key owners and UIDs outside 1000-59999
+- name: Refuse unknown account key owners and UIDs outside 1000-60000
   ansible.builtin.assert:
     that:
       - >-
         lab_selfservice_account_keys | dict2items | map(attribute='key') | list
         | difference(lab_selfservice_policy.users | map(attribute='username') | list) | length == 0
       - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('ge', 1000) | list | length == 0
-      - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('le', 59999) | list | length == 0
+      - lab_selfservice_policy.users | map(attribute='uid') | map('int') | reject('le', 60000) | list | length == 0
     fail_msg: >-
       lab_selfservice_manage_accounts refuses a key for a user missing from the policy
-      ({{ lab_selfservice_account_keys.keys() | list }}) and a UID outside 1000-59999.
+      ({{ lab_selfservice_account_keys.keys() | list }}) and a UID outside 1000-60000.
   when: lab_selfservice_manage_accounts
 
 - name: Require each account key to be one plain public key line
