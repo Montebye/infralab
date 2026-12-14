@@ -1,0 +1,37 @@
+table inet infralab_selfservice_egress
+delete table inet infralab_selfservice_egress
+
+table inet infralab_selfservice_egress {
+{% set _users = lab_selfservice_policy.users | default([]) %}
+{% if _users %}
+{% set _denied = (lab_selfservice_policy.networks | default([]) | map(attribute='subnet') | list
+                  + lab_selfservice_policy.protected_networks | default([])
+                  + lab_selfservice_policy.protected_addresses | default([])) | unique | list %}
+{% set _uids = _users | map(attribute='uid') | join(', ') %}
+    set denied4 {
+        type ipv4_addr
+        flags interval
+        auto-merge
+{% if _denied %}
+        elements = { {{ _denied | join(', ') }} }
+{% endif %}
+    }
+{% endif %}
+    chain output {
+        type filter hook output priority filter; policy accept;
+{% for _user in _users %}
+{% set _allowed = _user.subnets | default([]) + lab_selfservice_policy.shared_destinations | default([]) %}
+{% if _allowed %}
+        meta skuid {{ _user.uid }} ip daddr { {{ _allowed | join(', ') }} } accept
+{% endif %}
+{% endfor %}
+{% if _users %}
+        meta skuid { {{ _uids }} } ip daddr 127.0.0.0/8 tcp dport 5900-5999 counter reject with tcp reset
+        meta skuid { {{ _uids }} } ip6 daddr ::1 tcp dport 5900-5999 counter reject with tcp reset
+        meta skuid { {{ _uids }} } ip daddr @denied4 meta l4proto tcp counter reject with tcp reset
+        meta skuid { {{ _uids }} } ip daddr @denied4 counter reject with icmp type admin-prohibited
+        meta skuid { {{ _uids }} } ip6 daddr fe80::/10 meta l4proto tcp counter reject with tcp reset
+        meta skuid { {{ _uids }} } ip6 daddr fe80::/10 counter reject with icmpv6 type admin-prohibited
+{% endif %}
+    }
+}

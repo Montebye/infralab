@@ -397,6 +397,10 @@
       ansible.builtin.include_tasks: network.yml
       when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
 
+    - name: Install and verify the host egress filter of the participant UIDs
+      ansible.builtin.include_tasks: egress.yml
+      when: lab_selfservice_install
+
     # A unit file a release no longer ships can stay in /etc/systemd/system after a rollback, so
     # only the units the installed release manifest lists are enabled and started.
     - name: Read the manifest of the release just installed

@@ -326,12 +326,31 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     filter of a UID that left the policy. It refuses to remove such a filter while a domain refers
     to it. It also removes a leftover `/etc/infralab-selfservice/network-filter.xml`. It then runs
     `network check`, which fails when an installed filter is missing or differs from the policy.
-11. Enables or disables the two timers (skipped in `--check` and whenever `lab_selfservice_install`
+11. With `lab_selfservice_install`: installs the host egress filter of the participant UIDs. The
+    guest filters of step 10 do not see what a participant's own processes on the hypervisor send,
+    so the role renders `/etc/infralab-selfservice/egress.nft` (root, 0600) from
+    `lab_selfservice_policy` and loads it as the nftables table `inet infralab_selfservice_egress`
+    through the unit `/etc/systemd/system/infralab-selfservice-egress.service` (enabled,
+    `WantedBy=sysinit.target`, ordered before `network-pre.target`, so it is in place at boot).
+    The file is checked with `nft -c -f` before it replaces the old one and starts with
+    `delete table`, so a reload swaps the table atomically. For every policy user, enabled or not,
+    connections to that user's own subnets and to `shared_destinations` are accepted first.
+    Everything else of that user towards `networks[].subnet`, `protected_networks`,
+    `protected_addresses`, the VNC ports 5900-5999 of `127.0.0.0/8` and `::1`, and `fe80::/10` is
+    rejected (TCP with a reset, the rest with an ICMP admin-prohibited reply). Other destinations,
+    other loopback ports and the internet stay open. A changed file or unit runs
+    `systemctl reload-or-restart` (skipped in `--check`); the role then reads
+    `nft -j list table inet infralab_selfservice_egress` and fails unless the `output` chain has a
+    rule for every policy UID, which keeps admission closed. firewalld does not touch this table.
+    A participant can no longer reach the hypervisor's own addresses listed in
+    `protected_addresses` or `protected_networks` (for example its uplink address) from the host
+    shell or through an SSH forward; 127.0.0.1 other than ports 5900-5999 stays reachable.
+12. Enables or disables the two timers (skipped in `--check` and whenever `lab_selfservice_install`
     is `false`, so a run that only disables self-service leaves the timers as they are). It reads
     the manifest of the release just installed and handles only a timer whose unit file
     `/etc/systemd/system/<unit>` that manifest lists; a stale unit file left by a rollback is not
     enabled or started.
-12. Writes the receipt, then, with `lab_selfservice_enabled`, the admission marker and the open
+13. Writes the receipt, then, with `lab_selfservice_enabled`, the admission marker and the open
     Polkit rule, last.
 
 ## What the role does not do
@@ -343,7 +362,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
   `lab-selfservice-admin migrate` (step 7).
 - It installs no package except `fapolicyd`, and that only with `lab_selfservice_manage_fapolicyd`.
 - It does not change sudoers, the firewalld configuration or any libvirt object other than the
-  self-service network filters (the base filter and the owner filters).
+  self-service network filters (the base filter and the owner filters). The host egress table
+  (step 11) is a separate nftables table.
 
 ## Rollback
 
