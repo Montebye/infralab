@@ -40,4 +40,7 @@ virt_network_bridges:
 
 The role enables masquerade in zone `public` and forwarding in zone `internal`, and installs the
 policy `/etc/firewalld/policies/internal-public.xml` (`internal` to `public`, target `ACCEPT`).
-When that file changes, a handler runs `firewall-cmd --reload`.
+When that file changes, a handler runs `firewall-cmd --reload`. This is the only global reload of
+the role: `ansible.posix.firewalld` cannot manage policies, so the policy file is written directly
+and firewalld has to read it. Nothing else the role does reloads firewalld. The reload does not
+touch the nftables table `inet infralab_selfservice_egress` of the role `lab_selfservice`.

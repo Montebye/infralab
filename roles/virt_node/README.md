@@ -42,3 +42,9 @@ role follows it and requires a block device. When the pool root is already a mou
 mounted source must resolve to the same block device (same major:minor) as the configured `device`,
 otherwise the role refuses before formatting or changing `/etc/fstab`. An LV that the installer
 already formatted xfs and mounted on the class root is kept as it is (`force: false`).
+
+Pool filesystems are mounted with `nodev,nosuid,noexec` (`loop,` is added for a backing file). On a
+host whose pools are already mounted, `ansible.posix.mount` updates `/etc/fstab` on the next run.
+Hypothesis, not tried: the module remounts the mounted pool with the new options in the same run.
+Check with `findmnt -o TARGET,OPTIONS /var/lib/libvirt/images/selfservice` after the run, and
+remount by hand (`mount -o remount <root>`) if `noexec` is missing.

@@ -13,9 +13,11 @@ host's inventory gives its own list. The role rewrites `/etc/sudoers.d/init` (ro
 there. An entry has `name` and optionally `uid`, `key`, `password_hash`, `sudoers_rule`, `groups` and
 `append_groups` (default `true`).
 
-The role stops when the account Ansible connects as is listed with a `sudoers_rule` without `NOPASSWD`,
-because the new sudoers file would take its passwordless sudo away. Set
-`init_allow_password_sudo_for_connecting_user: true` and run with `--ask-become-pass` to allow it.
+The role stops when the account Ansible connects as (`SUDO_USER` of the become session) is not in
+`init_users`, or is listed with a `sudoers_rule` other than `ALL=(ALL) NOPASSWD: ALL` (`ALL=(ALL:ALL)`
+and `NOPASSWD:ALL` are accepted too), because the new sudoers file would take its passwordless sudo
+away. Set `init_allow_password_sudo_for_connecting_user: true` and run with `--ask-become-pass` to
+allow it.
 Passwords (`password_hash`) are set after the sudoers file is in place, so a first run on a fresh host
 keeps the installer's password for sudo until the `NOPASSWD` rule exists.
 
@@ -64,11 +66,20 @@ blacklisted module that is already loaded stays until the next reboot; the run p
 file is checked with `sshd -t`, and `sshd -T` must show every setting in effect, before sshd is
 reloaded. If either check fails, the previous drop-in is restored (a new one is removed) and the run
 fails. The defaults switch off root login, password and keyboard-interactive logins, empty passwords,
-agent and X11 forwarding, and set `MaxAuthTries 3` and `LoginGraceTime 30`. With
+agent and X11 forwarding, and set `MaxAuthTries 3`, `LoginGraceTime 30` and
+`AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u`. The second path holds the
+participant keys that the role `lab_selfservice` writes as root, where a participant cannot edit
+them; keys in the home keep working. The dict is replaced as a whole: a host that sets its own
+`init_hardening_sshd_settings` must include `AuthorizedKeysFile` with both paths, or
+`lab_selfservice_account_keys` is refused. With
 `PasswordAuthentication no` every key a client offers that the server refuses counts against
 `MaxAuthTries 3`. A client whose ssh-agent or default identity files offer three other keys first is
 disconnected with "Too many authentication failures" before the right key is tried. The host is not cut
 off, but unattended runs fail. Therefore:
+
+The reload of sshd is tracked by the marker `/var/lib/infralab-init/sshd-reload-pending` (directory
+root 0700, file root 0600). It is written when the drop-in changed and removed only after sshd has
+reloaded, so a run that was interrupted after the change reloads sshd at its next successful run.
 
 - Ansible must connect with `-o IdentitiesOnly=yes` (control sets it in `ansible.cfg`; add it to
   `ansible_ssh_common_args` when you use another configuration).
@@ -85,3 +96,9 @@ one that exists on the host the role installs `/etc/systemd/system/<unit>.d/50-i
 (`PrivateUsers=no`) before the sysctl, reloads systemd after a change and starts the unit if it is
 enabled, so a unit that already failed recovers. With the switch or `init_hardening` off the role
 removes the drop-ins and reloads systemd.
+
+Whenever the limit is not wanted (the switch off or `init_hardening` off) the role runs `userns.yml`.
+It removes `user.max_user_namespaces` from `/etc/sysctl.d/60-infralab-hardening.conf`
+and sets the runtime value to the kernel boot default with `sysctl -w`. It reads that default from
+`/proc/sys/user/max_ipc_namespaces`, which the kernel sets to the same value (`max_threads / 2`). A
+value that an administrator set by hand elsewhere is reset on every such run.

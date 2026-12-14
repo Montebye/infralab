@@ -83,30 +83,30 @@ deployment digest too.
   alone otherwise. Disabling a user in the policy therefore revokes admission without lifting the
   fapolicyd or Polkit denies. Removing a user from the policy takes it out of both groups instead:
   the denies are lifted while its shell and keys stay. Retire a participant with `enabled: false`.
-  To stop a disabled account from running anything, expire it (`chage -E 0`) and end its sessions
-  (`loginctl terminate-user`).
+  For an existing account with `enabled: false` the role also ends its sessions and user manager
+  (`loginctl terminate-user`; "not logged in or lingering" is not an error) and switches off its
+  lingering (`loginctl disable-linger`, only when `/var/lib/systemd/linger/<name>` exists). An
+  account removed from the policy is not handled, because the role does not track it. The role does
+  not lock the login: to stop a disabled account from logging in again, expire it (`chage -E 0`).
 - `lab_selfservice_protected_accounts` (default `[]`; the test profile lists `akuznetsov`,
   `cloudlab`, `root`): a policy username in this list is refused before any change, whether or not
   `lab_selfservice_manage_accounts` is `true`.
 - `lab_selfservice_account_keys` (default `{}`, used only with `lab_selfservice_manage_accounts`):
-  map of policy username to a list of SSH public key lines. The role creates `~/.ssh` (0700) and
-  adds each line to `~/.ssh/authorized_keys` (0600) with `lineinfile`, both as the account itself
-  (`become_user`, pipelined, `PYTHONNOUSERSITE=1`, 60 s timeout), never as root, because the account
-  controls its home. Other keys in the file stay. Removing a key from the map does not remove it
-  from the host. In check mode the home directories do not exist yet, so keys are skipped.
-  - The results are not registered, but the `ansible_facts` a module returns become host facts
-    all the same, and host facts outrank inventory variables for the rest of the run. Before any
-    account change the run therefore requires `kernel.yama.ptrace_scope` 1 or more (read from
-    `/proc/sys/kernel/yama/ptrace_scope`; role `init` sets 1 with `init_hardening` and
-    `init_hardening_sysctl`), so no other process of the participant can attach to the module
-    (ptrace, `/proc/<pid>/mem`). `PYTHONNOUSERSITE=1` keeps the participant's `.pth` files out.
-  - Not prevented: the module writes its payload zip to the system temporary directory as the
-    participant before it imports it, so a process of the participant could replace that file and
-    forge facts (a hypothesis, not tried). Installing the keys from root, outside the home, would
-    close it.
-  - A participant can make a key task fail or stall (a read-only `~/.ssh`, a directory named
-    `authorized_keys`). That fails the run inside the fail-closed block and so closes admission; the
-    loop label names the account.
+  map of policy username to a list of SSH public key lines. Root writes one file per account,
+  `/etc/ssh/authorized_keys.d/<name>` (root:root 0644, the whole file is the listed keys), after it
+  creates the directory (root:root 0755). No task runs as a participant, because the participant
+  controls its home. The file of a policy account that has no entry in the map is removed; other
+  files of the directory are never touched. Keys already in `~/.ssh/authorized_keys` keep working,
+  because sshd reads the home file first; the role does not remove them, so removing a key from the
+  map does not revoke a copy in the home. In check mode `sshd -T` is not run and the files are
+  reported, not written.
+  - Before any account change the run reads `sshd -T -C user=<first account with keys>,host=localhost,addr=127.0.0.1`
+    and refuses, with no change made, when `AuthorizedKeysFile` does not list
+    `/etc/ssh/authorized_keys.d/%u`. Run role `init` with `init_hardening` first: its
+    `init_hardening_sshd_settings` default sets `AuthorizedKeysFile .ssh/authorized_keys
+    /etc/ssh/authorized_keys.d/%u`.
+  - The role also refuses a key owner that is not a policy username, a UID outside 1000-59999 and a
+    key that is not one plain public key line (`tasks/inputs.yml`).
 - `lab_selfservice_manage_fapolicyd` (default `false`; `tasks/fapolicyd.yml`): when `true`, members
   of the restriction group `lab-selfservice-accounts` (every policy user, enabled or disabled) and of
   the admission group `lab-selfservice` cannot run their own files (`./x`, `ld.so ./x`, untrusted
@@ -124,10 +124,8 @@ deployment digest too.
     model holds only `lab-selfservice` until it ends. The Polkit deny block names both groups for
     the same reason.
   - Who is restricted. Only processes that hold one of the groups. Root, administrators, libvirt,
-    QEMU and the executor behind `pkexec` are not. Ansible tasks that run as a participant
-    (`become_user`, the key tasks) are restricted too, so they run pipelined
-    (`ansible_pipelining: true`) with `PYTHONNOUSERSITE=1` and a 60 s timeout: the module reaches
-    the interpreter on stdin instead of as a file the participant's interpreter would be refused.
+    QEMU and the executor behind `pkexec` are not. No Ansible task of this role runs as a
+    participant: the keys are written by root (see `lab_selfservice_account_keys`).
   - Trust file. `trust.d/infralab-selfservice` lists the public client of the installed release
     (`/opt/infralab-labctl/**` and `/usr/local/bin/*` from the manifest, measured on the host). It
     is rewritten on every run, so an upgrade replaces it. The rules are parsed together with
@@ -156,10 +154,8 @@ deployment digest too.
     `bash < file`); text without a shebang that fapolicyd types as `text/plain` (`bash file`);
     native code that a trusted interpreter writes to memory and executes (`memfd_create` and
     `execve` of `/proc/self/fd/N` from `python3 -c`; the memfd mount is not watched); input types
-    outside `%languages`, such as a zip archive (`python3 app.zip`). Zip archives cannot be denied:
-    the pipelined key tasks run Ansible's module payload as a zip file in the participant's
-    temporary directory (shown on the test host), and a deny by file type would also miss zips that
-    the type detection calls `application/octet-stream`. Files in a tmpfs mounted inside a user and
+    outside `%languages`, such as a zip archive (`python3 app.zip`). A deny by file type would also
+    miss zips that the type detection calls `application/octet-stream`. Files in a tmpfs mounted inside a user and
     mount namespace (`unshare -Urm`) are not watched by fapolicyd and are not `noexec`;
     `init_hardening_disable_user_namespaces: true` (role `init`) closes this.
   - fapolicyd fails open: `systemctl stop fapolicyd` lifts the restriction at once, and the next run
@@ -289,6 +285,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    policy user regardless of `lab_selfservice_manage_enforcement`, and sets the exact membership of
    `lab-selfservice` (enabled users) and `lab-selfservice-accounts` (all policy users, enabled or
    disabled).
+   `account-check` refuses a UID outside 1000..60000 and membership in `wheel`, `libvirt`, `kvm`,
+   `disk`, `qemu`, `adm` or `systemd-journal`, and refuses `sudo` rights.
    Last, it lists every policy username in `/etc/cron.deny` inside the block
    `# BEGIN infralab-selfservice participants` ... `# END infralab-selfservice participants`
    (created root, 0600 when absent); the administrators' lines outside the block stay as they are.
@@ -345,6 +343,12 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     A participant can no longer reach the hypervisor's own addresses listed in
     `protected_addresses` or `protected_networks` (for example its uplink address) from the host
     shell or through an SSH forward; 127.0.0.1 other than ports 5900-5999 stays reachable.
+    Administrators and root are not matched (the rules are by UID). The table is static: it
+    changes only when the role runs, so a changed policy needs a run, and a participant removed
+    from the policy loses its rules at the next run. IPv6 is filtered only for `::1` VNC and
+    `fe80::/10`. Check that the nameservers in `/etc/resolv.conf` are outside every protected
+    network and every `networks[].subnet`, or participants lose DNS on the host; a nameserver listed
+    in `shared_destinations` is open to participants' guests too.
 12. Enables or disables the two timers (skipped in `--check` and whenever `lab_selfservice_install`
     is `false`, so a run that only disables self-service leaves the timers as they are). It reads
     the manifest of the release just installed and handles only a timer whose unit file
@@ -382,7 +386,8 @@ with stable UIDs matching the policy (or let the role create them with
 filesystem at `/var/lib/libvirt/images/selfservice` (and at
 `/var/lib/libvirt/images/selfservice-<class>` for every other storage class), each with capacity for
 the full virtual disk budget of its class plus overhead. Use `virt_node` and `init`
-administratively first. Participant accounts must not appear in `init_users`, and must not receive
+administratively first; with `lab_selfservice_account_keys`, run `init` with `init_hardening` before
+the first run of this role, because the keys are read from `/etc/ssh/authorized_keys.d/%u`. Participant accounts must not appear in `init_users`, and must not receive
 `sudoers_rule` or privileged groups; `init` appends groups, so existing grants need explicit
 removal by an administrator. Preserve the administrators' access.
 
