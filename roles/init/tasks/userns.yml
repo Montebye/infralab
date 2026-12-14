@@ -1,6 +1,37 @@
 ---
 # Counterpart of the drop-ins in hardening.yml: with hardening or the namespace switch off, the
-# units get their own PrivateUsers setting back.
+# units get their own PrivateUsers setting back. With the switch off, the namespace limit that the
+# switch set in hardening.yml goes first (sysctl file and runtime value) and the drop-ins after it:
+# units that start without a drop-in need user namespaces.
+- name: Remove the user namespace limit from the hardening sysctl file
+  ansible.builtin.lineinfile:
+    path: /etc/sysctl.d/60-infralab-hardening.conf
+    regexp: '^\s*user\.max_user_namespaces\s*='
+    state: absent
+  when: not init_hardening_disable_user_namespaces | bool
+
+# The kernel gives every /proc/sys/user/max_*_namespaces the same boot default (max_threads / 2),
+# so the untouched limit of another namespace type is the boot default of this one.
+- name: Read the boot default of the namespace limits
+  ansible.builtin.slurp:
+    src: /proc/sys/user/max_ipc_namespaces
+  register: init_userns_boot
+  when: not init_hardening_disable_user_namespaces | bool
+
+- name: Read the namespace limit in effect
+  ansible.builtin.slurp:
+    src: /proc/sys/user/max_user_namespaces
+  register: init_userns_current
+  when: not init_hardening_disable_user_namespaces | bool
+
+- name: Set the namespace limit back to the boot default
+  ansible.builtin.command:
+    argv: [/usr/sbin/sysctl, -w, "user.max_user_namespaces={{ init_userns_boot_default }}"]
+  vars:
+    init_userns_boot_default: "{{ (init_userns_boot.content | b64decode | trim) }}"
+  changed_when: (init_userns_current.content | b64decode | trim) != init_userns_boot_default
+  when: not init_hardening_disable_user_namespaces | bool
+
 - name: Remove the user namespace drop-ins
   ansible.builtin.file:
     path: "/etc/systemd/system/{{ item }}.d/50-infralab-userns.conf"

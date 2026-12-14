@@ -2,7 +2,9 @@ polkit.addRule(function(action, subject) {
     if ((subject.isInGroup("lab-selfservice") || subject.isInGroup("lab-selfservice-accounts")) &&
         (action.id == "org.libvirt.unix.manage" ||
          action.id == "org.fedoraproject.FirewallD1.config" ||
-         action.id == "org.freedesktop.policykit.exec")) {
+         action.id == "org.freedesktop.policykit.exec" ||
+         action.id == "org.libvirt.unix.monitor" ||
+         action.id == "org.freedesktop.login1.set-self-linger")) {
         return polkit.Result.NO;
     }
     if (action.id == "org.infralab.selfservice.execute") {

@@ -118,7 +118,7 @@
     path: "{{ virt_node_pool_root }}"
     src: "{{ virt_node_pool.value.device | default(virt_node_pool.value.file.path) }}"
     fstype: xfs
-    opts: "{{ 'loop' if virt_node_pool.value.file is defined else 'defaults' }}"
+    opts: "{{ 'loop' if virt_node_pool.value.file is defined else 'defaults' }},nodev,nosuid,noexec"
     state: mounted
 
 - name: Ensure the mounted pool root is owned by root with mode 0711

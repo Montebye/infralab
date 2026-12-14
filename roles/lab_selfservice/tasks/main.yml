@@ -18,7 +18,7 @@
     - lab_selfservice_manage_enforcement
     - lab_selfservice_manage_network_guard
     - lab_selfservice_manage_accounts
-    - lab_selfservice_manage_fapolicyd
+    - lab_selfservice_allow_dirty_release
     - lab_selfservice_backup_timer
     - lab_selfservice_audit_timer
 
@@ -56,6 +56,7 @@
     _lab_intent_names:
       - lab_selfservice_access_audit_confirmed
       - lab_selfservice_account_keys
+      - lab_selfservice_allow_dirty_release
       - lab_selfservice_audit_timer
       - lab_selfservice_backup_timer
       - lab_selfservice_default_storage_class
@@ -203,6 +204,34 @@
       changed_when: false
       when: _lab_admin_stat.stat.exists and not ansible_check_mode
 
+    # check takes and releases the registry lock, but a power operation in its guest wait holds no
+    # lock and settles later, possibly after the installer swapped the trees. The wait is bounded
+    # (30 x 10 s); on timeout admission stays closed. A failed status command fails the task.
+    - name: Wait for power operations in their guest wait to settle
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, status]
+      register: _lab_power_wait
+      changed_when: false
+      failed_when: _lab_power_wait.rc != 0
+      retries: 30
+      delay: 10
+      until: >-
+        (_lab_power_wait.stdout | from_json).unresolved | selectattr('operation', 'in',
+        ['vm.start', 'vm.stop', 'vm.poweroff', 'vm.reboot', 'vm.reset']) | list | length == 0
+      when: _lab_admin_stat.stat.exists and not ansible_check_mode
+
+    - name: Stop with admission closed while power operations are unresolved
+      ansible.builtin.fail:
+        msg: >-
+          Power operations are still unresolved after waiting 300 s, so admission stays closed:
+          {{ (_lab_power_wait.stdout | from_json).unresolved |
+             selectattr('operation', 'in', ['vm.start', 'vm.stop', 'vm.poweroff', 'vm.reboot', 'vm.reset']) |
+             map(attribute='operation_id') | list }}
+      when: >-
+        _lab_power_wait.stdout is defined and (_lab_power_wait.stdout | from_json).unresolved |
+        selectattr('operation', 'in', ['vm.start', 'vm.stop', 'vm.poweroff', 'vm.reboot', 'vm.reset']) |
+        list | length > 0
+
     # Admission is closed and the receipt forgotten by now, and nothing below has changed the host
     # yet, so the copy holds the registry as the running release left it. The installed release must
     # know `backup` (0.5): an older administrator command would exit with a usage error. The first
@@ -324,11 +353,39 @@
     # After verify-install, so the trust list is built from the release the manifest describes.
     - name: Restrict participants to trusted programs with fapolicyd
       ansible.builtin.include_tasks: fapolicyd.yml
-      when: lab_selfservice_install and lab_selfservice_manage_fapolicyd and not ansible_check_mode
+      when: >-
+        lab_selfservice_install and lab_selfservice_manage_fapolicyd is sameas true and
+        not ansible_check_mode
 
+    # false (the default) leaves fapolicyd as it is: no task touches it; "absent" removes this role's files.
     - name: Remove the fapolicyd restriction of this role when the switch is off
       ansible.builtin.include_tasks: fapolicyd_off.yml
-      when: not lab_selfservice_manage_fapolicyd
+      when: lab_selfservice_manage_fapolicyd == 'absent'
+
+    # A restored registry is audited as the drift audit does before admission can reopen
+    # (/var/lib/infralab-selfservice/restored-pending-audit is left by the restore).
+    - name: Inspect the marker of a restored registry awaiting its audit
+      ansible.builtin.stat:
+        path: /var/lib/infralab-selfservice/restored-pending-audit
+      register: _lab_restored_audit_stat
+
+    - name: Audit the restored registry before activation
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/lab-selfservice-admin, audit]
+      register: _lab_restored_audit
+      changed_when: false
+      failed_when: false
+      when: >-
+        lab_selfservice_enabled and not ansible_check_mode and
+        _lab_restored_audit_stat.stat.exists
+
+    - name: Stop with admission closed when the audit of the restored registry fails
+      ansible.builtin.fail:
+        msg: >-
+          lab-selfservice-admin audit failed with exit status {{ _lab_restored_audit.rc }} on the
+          restored registry, so admission stays closed; inspect the audit findings:
+          {{ _lab_restored_audit.stdout }} {{ _lab_restored_audit.stderr }}
+      when: (_lab_restored_audit.rc | default(0)) != 0
 
     - name: Audit runtime and participant access before activation
       ansible.builtin.command:
@@ -339,6 +396,14 @@
     - name: Install or verify guest management protection
       ansible.builtin.include_tasks: network.yml
       when: lab_selfservice_manage_network_guard or lab_selfservice_enabled
+
+    # A unit file a release no longer ships can stay in /etc/systemd/system after a rollback, so
+    # only the units the installed release manifest lists are enabled and started.
+    - name: Read the manifest of the release just installed
+      ansible.builtin.slurp:
+        src: /opt/infralab-selfservice/release-manifest.json
+      register: _lab_released_manifest
+      when: lab_selfservice_install and not ansible_check_mode
 
     # The units come with the release (install.yml reloads systemd). Check mode may run on a host
     # that does not have them yet.
@@ -352,7 +417,11 @@
           enabled: "{{ lab_selfservice_backup_timer }}"
         - unit: infralab-selfservice-audit.timer
           enabled: "{{ lab_selfservice_audit_timer }}"
-      when: lab_selfservice_install and not ansible_check_mode
+      vars:
+        _lab_released_files: "{{ (_lab_released_manifest.content | b64decode | from_json).files }}"
+      when: >-
+        lab_selfservice_install and not ansible_check_mode and
+        ('/etc/systemd/system/' ~ item.unit) in _lab_released_files
   rescue:
     # Independent steps: the closed rule is written even when the marker removal fails (the play
     # then fails there). A host that becomes unreachable inside the block is never rescued.

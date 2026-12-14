@@ -95,6 +95,7 @@
       - /var/lib/infralab-selfservice/verify-release.py
       - '/var/lib/infralab-selfservice/releases/{{ lab_selfservice_release_sha256 }}.tar.gz'
       - '{{ lab_selfservice_release_sha256 }}'
+      - "{{ 'true' if lab_selfservice_allow_dirty_release else 'false' }}"
   changed_when: false
   when: not ansible_check_mode
 

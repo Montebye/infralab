@@ -47,6 +47,9 @@ init_hardening_sshd_settings:
   X11Forwarding: "no"
   MaxAuthTries: 3
   LoginGraceTime: 30
+  # Keys of the participant accounts are written by root (role lab_selfservice) to the second
+  # path, which a participant cannot edit; keys in the home keep working.
+  AuthorizedKeysFile: ".ssh/authorized_keys /etc/ssh/authorized_keys.d/%u"
 
 init_hardening_sysctl: true
 init_hardening_sysctl_settings:

@@ -3,31 +3,35 @@
 # (the policy binds ownership to it) and its other SSH keys; with append false its supplementary
 # groups are set exactly (lab-selfservice and lab-selfservice-accounts for an enabled user,
 # lab-selfservice-accounts alone otherwise, so disabling never lifts fapolicyd or Polkit denies).
-# The inputs are validated in inputs.yml before any change; the key tasks run as the account with
-# PYTHONNOUSERSITE=1 and a 60 s timeout, never as root, because the participant controls its home.
+# The inputs are validated in inputs.yml before any change. No task runs as a participant: the
+# participant controls its home, so root writes the keys to /etc/ssh/authorized_keys.d, which
+# sshd reads after the home path (role init, init_hardening_sshd_settings).
 
-# Their results are not registered, but a module's ansible_facts become host facts whatever the
-# task registers, and host facts outrank inventory variables. With kernel.yama.ptrace_scope 0
-# another process of the participant could attach to that module (ptrace, /proc/<pid>/mem) and
-# forge them; from 1 on only the module's ancestors may attach. Role init sets 1 with
-# init_hardening and init_hardening_sysctl. Not covered: the payload zip the module writes to the
-# system temporary directory as the participant (README); root-side keys would close that.
-- name: Read kernel.yama.ptrace_scope before any task runs as a participant
-  ansible.builtin.slurp:
-    src: /proc/sys/kernel/yama/ptrace_scope
-  register: _lab_ptrace_scope
+# Made before any account change: keys written where sshd does not look would lock the
+# participants out of nothing but also give them no way in. Not in check mode: sshd -T needs root
+# and the host keys of the machine that runs the play.
+- name: Read the sshd settings that apply to the first account with keys
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sshd
+      - -T
+      - -C
+      - 'user={{ lab_selfservice_account_keys.keys() | list | first }},host=localhost,addr=127.0.0.1'
+  register: _lab_sshd_effective
+  changed_when: false
   when:
     - not ansible_check_mode
     - lab_selfservice_account_keys | length > 0
 
-- name: Refuse to run tasks as a participant while kernel.yama.ptrace_scope is 0
+- name: Refuse to write keys outside the home while sshd does not read them
   ansible.builtin.assert:
-    that: (_lab_ptrace_scope.content | b64decode | trim) is match('^[1-3]$')
+    that: >-
+      '/etc/ssh/authorized_keys.d/%u' in
+      (_lab_sshd_effective.stdout_lines | select('match', '^authorizedkeysfile ') | join(' ') | split(' '))
     fail_msg: >-
-      kernel.yama.ptrace_scope is '{{ _lab_ptrace_scope.content | b64decode | trim }}' on
-      {{ inventory_hostname }}; the SSH key tasks run modules as the participant and need 1 or
-      more, so that no other process of the participant can attach to them. Set it (role init with
-      init_hardening and init_hardening_sysctl) and run again; no account was changed.
+      sshd on {{ inventory_hostname }} does not list /etc/ssh/authorized_keys.d/%u in
+      AuthorizedKeysFile, so the keys of lab_selfservice_account_keys would not be read: run the
+      init role with init_hardening first. No account was changed.
     quiet: true
   when:
     - not ansible_check_mode
@@ -91,63 +95,70 @@
   loop_control:
     label: '{{ item.username }}'
 
-# Check mode creates no account, so the home directory is not resolvable yet; skip the keys then.
-- name: Read the home directory of each account that has keys
-  ansible.builtin.getent:
-    database: passwd
-    key: '{{ item.key }}'
-  loop: '{{ lab_selfservice_account_keys | dict2items }}'
-  loop_control:
-    label: '{{ item.key }}'
-  register: _lab_account_homes
-  when: not ansible_check_mode
-
-- name: Map each account with keys to its home directory
-  ansible.builtin.set_fact:
-    _lab_home_of: >-
-      {{ dict(lab_selfservice_account_keys.keys() | list | zip(_lab_account_homes.results |
-         map(attribute='ansible_facts.getent_passwd') | map('dict2items') | map('first') |
-         map(attribute='value') | map(attribute='4'))) }}
-  when: not ansible_check_mode
-
-# Pipelined: the module reaches the participant's interpreter on stdin. Without it the module
-# file is written to a temporary directory and opened by that interpreter, which fapolicyd
-# refuses to a participant (lab_selfservice_manage_fapolicyd). PYTHONNOUSERSITE=1 stops Python
-# from importing participant .pth files under ~/.local, timeout bounds a stalled task, and no
-# result is registered (the ptrace_scope check above guards the facts a result can still set).
-- name: Create the SSH directory of each account that has keys
+- name: Create the directory of the root-owned participant keys
   ansible.builtin.file:
-    path: '{{ _lab_home_of[item.key] }}/.ssh'
+    path: /etc/ssh/authorized_keys.d
     state: directory
-    mode: '0700'
-  become: true
-  become_user: '{{ item.key }}'
-  environment:
-    PYTHONNOUSERSITE: '1'
-  timeout: 60
-  vars:
-    ansible_pipelining: true
+    owner: root
+    group: root
+    mode: '0755'
+  when: lab_selfservice_account_keys | length > 0
+
+# The whole file is the policy's keys; another key in the home keeps working through the first
+# AuthorizedKeysFile path. No setype: the policy default label of /etc applies and sshd reads it.
+- name: Write the public keys of each account that has keys
+  ansible.builtin.copy:
+    dest: '/etc/ssh/authorized_keys.d/{{ item.key }}'
+    content: "{{ item.value | map('trim') | join('\\n') }}\n"
+    owner: root
+    group: root
+    mode: '0644'
   loop: '{{ lab_selfservice_account_keys | dict2items }}'
   loop_control:
     label: '{{ item.key }}'
-  when: not ansible_check_mode
 
-# lineinfile only adds: another key already in the file is never removed.
-- name: Add the public keys without removing existing ones
-  ansible.builtin.lineinfile:
-    path: '{{ _lab_home_of[item.0.key] }}/.ssh/authorized_keys'
-    line: '{{ item.1 | trim }}'
-    create: true
-    mode: '0600'
-    state: present
-  become: true
-  become_user: '{{ item.0.key }}'
-  environment:
-    PYTHONNOUSERSITE: '1'
-  timeout: 60
-  vars:
-    ansible_pipelining: true
-  loop: '{{ lab_selfservice_account_keys | dict2items | subelements("value") }}'
+# Only the names of policy accounts: another file of the directory is never touched.
+- name: Remove the key files of policy accounts without keys
+  ansible.builtin.file:
+    path: '/etc/ssh/authorized_keys.d/{{ item }}'
+    state: absent
+  loop: >-
+    {{ lab_selfservice_policy.users | map(attribute='username') | list |
+       difference(lab_selfservice_account_keys.keys() | list) }}
+
+# A disabled account keeps its UID and files but loses its running sessions and user manager.
+# loginctl exits 1 for an account that is not logged in; that exact message is not an error.
+- name: End the sessions of disabled participants
+  ansible.builtin.command:
+    argv: [/usr/bin/loginctl, terminate-user, '{{ item.item.username }}']
+  register: _lab_terminate
+  changed_when: _lab_terminate.rc == 0
+  failed_when:
+    - _lab_terminate.rc != 0
+    - _lab_terminate.stderr is not search('User ID [0-9]+ is not logged in or lingering')
+  loop: '{{ _lab_account_lookup.results }}'
   loop_control:
-    label: '{{ item.0.key }}'
-  when: not ansible_check_mode
+    label: '{{ item.item.username }}'
+  when:
+    - not item.item.enabled
+    - item.ansible_facts.getent_passwd[item.item.username] is not none
+
+- name: Look for lingering of disabled participants
+  ansible.builtin.stat:
+    path: '/var/lib/systemd/linger/{{ item.item.username }}'
+  register: _lab_linger
+  loop: '{{ _lab_account_lookup.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: not item.item.enabled
+
+- name: Switch off lingering of disabled participants
+  ansible.builtin.command:
+    argv: [/usr/bin/loginctl, disable-linger, '{{ item.item.item.username }}']
+  changed_when: true
+  loop: '{{ _lab_linger.results }}'
+  loop_control:
+    label: '{{ item.item.item.username }}'
+  when:
+    - item.stat is defined
+    - item.stat.exists

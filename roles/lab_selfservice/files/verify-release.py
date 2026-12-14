@@ -154,7 +154,7 @@ def _files(value: object) -> dict[str, str]:
     return files
 
 
-def archive_check(path: Path, digest: str) -> None:
+def archive_check(path: Path, digest: str, allow_dirty: bool = False) -> None:
     if SHA256.fullmatch(digest) is None:
         raise ValueError("deployment release: expected SHA256 is not 64 lowercase hexadecimal")
     with path.open("rb") as stream:
@@ -174,6 +174,15 @@ def archive_check(path: Path, digest: str) -> None:
         value = manifest.get(key)
         if type(value) is not int or value != expected:
             raise ValueError(f"deployment release: incompatible {key}: {value!r}")
+    source = manifest.get("source")
+    dirty = source.get("dirty") if isinstance(source, dict) else None
+    if type(dirty) is not bool:
+        raise ValueError(f"deployment release: manifest source.dirty is not a boolean: {dirty!r}")
+    if dirty and not allow_dirty:
+        raise ValueError(
+            "deployment release: source.dirty is true; build from a clean tree or set "
+            "lab_selfservice_allow_dirty_release"
+        )
     if installer is None:
         raise ValueError(f"deployment release: installer member {INSTALLER!r} is missing")
     if manifest.get("installer_sha256") != installer:
@@ -205,6 +214,8 @@ def archive_check(path: Path, digest: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise ValueError("verify release: expected ARCHIVE SHA256")
-    archive_check(Path(sys.argv[1]), sys.argv[2])
+    if len(sys.argv) != 4:
+        raise ValueError("verify release: expected ARCHIVE SHA256 ALLOW_DIRTY")
+    if sys.argv[3] not in ("true", "false"):
+        raise ValueError(f"verify release: ALLOW_DIRTY must be true or false, not {sys.argv[3]!r}")
+    archive_check(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "true")

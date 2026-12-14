@@ -50,8 +50,9 @@
   when: init_user['key'] is defined
   loop: "{{ init_users | map(attribute='name') | list }}"
 
-# /etc/sudoers.d/init is rewritten from init_users as a whole: an account listed there without a
-# NOPASSWD rule loses passwordless sudo, which locks out the account Ansible connects as.
+# /etc/sudoers.d/init is rewritten from init_users as a whole: an account that is missing from the
+# list, or listed without an exact NOPASSWD: ALL rule, loses passwordless sudo, which locks out the
+# account Ansible connects as.
 - name: Refuse a sudoers file that takes passwordless sudo away from the connecting account
   vars:
     init_connecting_user: "{{ ansible_facts['env']['SUDO_USER'] | default('') }}"
@@ -59,12 +60,14 @@
   ansible.builtin.assert:
     that: >-
       init_allow_password_sudo_for_connecting_user | bool
-      or init_connecting_rules | length == 0
-      or 'NOPASSWD' in init_connecting_rules | first
+      or init_connecting_user == ''
+      or (init_connecting_rules | length > 0
+          and init_connecting_rules | reject('match', '^ALL=\(ALL(:ALL)?\) NOPASSWD: ?ALL$') | list | length == 0)
     fail_msg: >-
-      init_users lists the connecting account {{ init_connecting_user }} with sudoers_rule
-      '{{ init_connecting_rules | first | default('') }}' without NOPASSWD; deploying /etc/sudoers.d/init would
-      remove its passwordless sudo. Add NOPASSWD to its rule, or set
+      init_users {{ 'does not list' if init_connecting_rules | length == 0 else 'lists' }} the connecting account
+      {{ init_connecting_user }}{{ '' if init_connecting_rules | length == 0 else ' with sudoers_rule ' ~ (init_connecting_rules | first | string) }};
+      deploying /etc/sudoers.d/init would remove its passwordless sudo. List it with the sudoers_rule
+      'ALL=(ALL) NOPASSWD: ALL' (or ALL=(ALL:ALL), NOPASSWD:ALL), or set
       init_allow_password_sudo_for_connecting_user: true and run with --ask-become-pass.
     quiet: true
 

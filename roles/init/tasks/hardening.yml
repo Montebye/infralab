@@ -341,6 +341,16 @@
     loop_var: init_hardening_mount
     label: "{{ init_hardening_mount.path }}"
 
+# Holds the marker of a pending sshd reload (root only).
+- name: Create the init state directory
+  ansible.builtin.file:
+    path: /var/lib/infralab-init
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: init_hardening_sshd | bool
+
 - name: Configure sshd and check the complete configuration before sshd is reloaded
   when: init_hardening_sshd | bool
   block:
@@ -354,7 +364,17 @@
         validate: /usr/sbin/sshd -t -f %s
         backup: true
       register: init_hardening_sshd_dropin
-      notify: Reload sshd
+
+    # A reload that a failed or interrupted run did not send stays marked: written as soon as the
+    # drop-in changed, removed only after sshd reloaded.
+    - name: Mark an sshd reload pending after the drop-in changed  # noqa: no-handler
+      ansible.builtin.file:
+        path: /var/lib/infralab-init/sshd-reload-pending
+        state: touch
+        owner: root
+        group: root
+        mode: '0600'
+      when: init_hardening_sshd_dropin is changed
 
     - name: Check the complete sshd configuration before sshd is reloaded
       ansible.builtin.command:
@@ -389,6 +409,22 @@
         label: "{{ item.key }}"
       when: not ansible_check_mode
 
+    - name: Look for an sshd reload that this or an earlier run left pending
+      ansible.builtin.stat:
+        path: /var/lib/infralab-init/sshd-reload-pending
+      register: init_hardening_sshd_pending
+
+    - name: Reload sshd after its drop-in changed
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: reloaded
+      when: init_hardening_sshd_pending.stat.exists
+
+    - name: Clear the pending sshd reload marker after the reload
+      ansible.builtin.file:
+        path: /var/lib/infralab-init/sshd-reload-pending
+        state: absent
+
   rescue:
     - name: Put the previous sshd drop-in back
       ansible.builtin.copy:
@@ -413,5 +449,5 @@
         msg: >-
           The sshd configuration with init_hardening_sshd_settings did not pass sshd -t or is not in
           effect (task '{{ ansible_failed_task.name }}': {{ ansible_failed_result.stderr | default('', true) or ansible_failed_result.msg | default('') }});
-          the previous drop-in was restored (a new one was removed). With --force-handlers sshd is reloaded
-          with that previous configuration.
+          the previous drop-in was restored (a new one was removed). A pending reload stays marked and
+          runs with the next successful run.

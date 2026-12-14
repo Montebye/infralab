@@ -17,6 +17,8 @@ lab_selfservice_manage_network_guard: false
 lab_selfservice_required_protected_ports: []
 lab_selfservice_required_protected_networks: []
 lab_selfservice_manage_accounts: false
+# true manages fapolicyd (tasks/fapolicyd.yml). "absent" (a string) removes this role's fapolicyd
+# files and stops fapolicyd (tasks/fapolicyd_off.yml). false leaves fapolicyd exactly as it is.
 # Participants cannot run their own files or hand script files of the recognised language types to
 # an interpreter (fapolicyd; tasks/fapolicyd.yml). This raises the bar; it is not a boundary: -c and
 # stdin of trusted interpreters, memfd and zip input stay open. Only processes holding the
@@ -24,6 +26,8 @@ lab_selfservice_manage_accounts: false
 # root, administrators and Ansible are not, because every deny is scoped to its GID.
 lab_selfservice_manage_fapolicyd: false
 lab_selfservice_account_keys: {}
+# A release built from a dirty source tree is refused unless this is true. For test inventories.
+lab_selfservice_allow_dirty_release: false
 lab_selfservice_protected_accounts: []
 lab_selfservice_backup_timer: true
 lab_selfservice_audit_timer: true

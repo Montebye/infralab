@@ -75,3 +75,15 @@
     (ansible_facts.getent_group['lab-selfservice-accounts'][2].split(',') | reject('equalto', '') | sort | list) !=
     (lab_selfservice_policy.users | map(attribute='username') | sort | list)
   changed_when: true
+
+# One block of the administrators' file: their own lines stay as they are. Participants cannot
+# schedule jobs that outlive their session.
+- name: Refuse crontab to the participants
+  ansible.builtin.blockinfile:
+    path: /etc/cron.deny
+    marker: '# {mark} infralab-selfservice participants'
+    block: "{{ lab_selfservice_policy.users | map(attribute='username') | sort | join('\n') }}"
+    create: true
+    owner: root
+    group: root
+    mode: '0600'

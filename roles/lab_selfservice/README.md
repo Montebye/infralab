@@ -52,10 +52,19 @@ deployment digest too.
 - Flags (`defaults/main.yml`). `lab_selfservice_install` defaults to `true`; every other flag
   defaults to `false`: `lab_selfservice_enabled`, `lab_selfservice_manage_enforcement`,
   `lab_selfservice_manage_network_guard`, `lab_selfservice_manage_accounts`,
-  `lab_selfservice_manage_fapolicyd`, `lab_selfservice_disk_budget_confirmed`,
+  `lab_selfservice_allow_dirty_release`, `lab_selfservice_disk_budget_confirmed`,
   `lab_selfservice_management_protection_confirmed`, `lab_selfservice_access_audit_confirmed`.
   Each must be a real boolean: the first task refuses a string, number or null, so pass
   `-e '{"lab_selfservice_enabled": false}'` or a vars file, not `-e name=false`.
+- `lab_selfservice_allow_dirty_release` (default `false`, real boolean, part of the deployment
+  intent): `files/verify-release.py` refuses a release whose manifest says `source.dirty: true`
+  (built from a working tree that differs from its commit) unless this is `true`. For test
+  inventories only.
+- `lab_selfservice_manage_fapolicyd` takes three values, not a boolean flag. `true` manages
+  fapolicyd as described below. The string `absent` removes this role's fapolicyd rules and trust
+  file and stops and disables fapolicyd, as the switch-off did before. `false` (default) or unset
+  leaves fapolicyd exactly as it is: no task touches it. Any other value (a string such as
+  `"true"`, a number, null) is refused with the input checks, before admission closes.
 - `lab_selfservice_backup_timer` and `lab_selfservice_audit_timer` (default `true`, real booleans,
   part of the deployment intent): enable and start, or disable and stop,
   `infralab-selfservice-backup.timer` (03:15, runs `lab-selfservice-admin backup`) and
@@ -229,6 +238,10 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    `/opt/infralab-selfservice/release-manifest.json`: an installed release older than 0.3 gets
    plain `check`, which has no `--wait`. A manifest that cannot be read or names no `X.Y.Z` version
    stops the play.
+   It then runs `lab-selfservice-admin status` up to 30 times, 10 s apart, until no unresolved
+   operation of `vm.start`, `vm.stop`, `vm.poweroff`, `vm.reboot` or `vm.reset` is left: such an
+   operation in its guest wait holds no registry lock, so `check` does not wait for it. After
+   300 s the play stops with the operation IDs and admission stays closed.
    It also creates the backup directory `/var/backups/infralab-selfservice` (root, 0700) used by
    the backup command and the timer. `/var/backups` is created (root, 0755) only when it is absent;
    an existing one keeps its owner and mode.
@@ -263,6 +276,8 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
      release such as `infralab-selfservice.slice` are loaded before admission can reopen;
    - restores the label of each pool directory and of `/var/log/libvirt/qemu/selfservice` itself,
      never recursively: libvirt owns the labels of guest disks.
+   The verifier gets `true` or `false` from `lab_selfservice_allow_dirty_release` as its third
+   argument.
 6. Installs `settings.json`, then the policy through the template's `validate:`, which runs
    `lab-selfservice-admin policy check` on the candidate: a policy the service refuses is never
    installed, and the play stops before any account or group change. A `--check` run does not
@@ -274,6 +289,12 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
    policy user regardless of `lab_selfservice_manage_enforcement`, and sets the exact membership of
    `lab-selfservice` (enabled users) and `lab-selfservice-accounts` (all policy users, enabled or
    disabled).
+   Last, it lists every policy username in `/etc/cron.deny` inside the block
+   `# BEGIN infralab-selfservice participants` ... `# END infralab-selfservice participants`
+   (created root, 0600 when absent); the administrators' lines outside the block stay as they are.
+   The Polkit gate rule (`access.rules.j2`) also denies `org.libvirt.unix.manage`, `org.libvirt.unix.monitor`,
+   `org.fedoraproject.FirewallD1.config`, `org.freedesktop.policykit.exec` and
+   `org.freedesktop.login1.set-self-linger` to both participant groups.
 7. Runs `lab-selfservice-admin migrate` on every installing run. It brings the registry to the
    schema of the installed release, with a backup, and reports a change only when a step ran; at
    the current schema it changes nothing. Every other command that opens the registry refuses
@@ -294,7 +315,10 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
 9. Runs `lab-selfservice-admin check --wait 300`, then `verify-install` (the installed trees must
    equal the manifest exactly), then, with `lab_selfservice_manage_fapolicyd`, the fapolicyd
    restriction of participants (see Inputs). With the switch off, it removes this role's fapolicyd
-   rules and trust file if they exist. For activation, it then runs `audit --deployment`.
+   rules and trust file if they exist. For activation, it then runs `audit --deployment`. When
+   `/var/lib/infralab-selfservice/restored-pending-audit` exists (a registry restore leaves it),
+   the role first runs plain `lab-selfservice-admin audit`; if that fails, the play stops with
+   admission closed and the message says to inspect the audit findings.
 10. With `lab_selfservice_manage_network_guard` or `lab_selfservice_enabled`: runs
     `lab-selfservice-admin network apply` (only with `lab_selfservice_manage_network_guard`). It
     defines or updates the base filter `infralab-selfservice` and one owner filter
@@ -303,7 +327,10 @@ No input is a secret, and the role uses no `no_log`. Keep credentials out of the
     to it. It also removes a leftover `/etc/infralab-selfservice/network-filter.xml`. It then runs
     `network check`, which fails when an installed filter is missing or differs from the policy.
 11. Enables or disables the two timers (skipped in `--check` and whenever `lab_selfservice_install`
-    is `false`, so a run that only disables self-service leaves the timers as they are).
+    is `false`, so a run that only disables self-service leaves the timers as they are). It reads
+    the manifest of the release just installed and handles only a timer whose unit file
+    `/etc/systemd/system/<unit>` that manifest lists; a stale unit file left by a rollback is not
+    enabled or started.
 12. Writes the receipt, then, with `lab_selfservice_enabled`, the admission marker and the open
     Polkit rule, last.
 

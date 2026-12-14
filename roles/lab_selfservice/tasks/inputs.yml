@@ -12,6 +12,16 @@
       Provide an absolute trusted controller archive, its SHA256, the complete administrative
       policy and settings without schema_version (the role sets it)
 
+# true manages fapolicyd, "absent" removes this role's configuration, false leaves fapolicyd as it
+# is. A string such as "true" or "false" is truthy in a bare `when`, so only these values pass.
+- name: Require true, absent or false for the fapolicyd switch
+  ansible.builtin.assert:
+    that: lab_selfservice_manage_fapolicyd is boolean or lab_selfservice_manage_fapolicyd == 'absent'
+    fail_msg: >-
+      lab_selfservice_manage_fapolicyd must be true, false or the string absent, not
+      {{ lab_selfservice_manage_fapolicyd | type_debug }}
+      {{ lab_selfservice_manage_fapolicyd }}
+
 # Usernames and UIDs become command arguments (getent, account-check) and unit paths. policy.yml
 # selects group members by the truthiness of enabled, and the string "false" is truthy, so
 # enabled must be a real boolean (no coercion, as the service requires).
